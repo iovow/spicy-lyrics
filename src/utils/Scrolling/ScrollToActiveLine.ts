@@ -27,19 +27,16 @@ import {
   getLyricsVirtualizer,
   clearLyricsScrollFraction,
   fadesAwayPreviousLines,
+  isLyricsListMoving,
   lyricsCenterScrollTopAt,
   setLyricsScrollPosition,
   lyricsUseRefreshedLayout,
   scrollLyricsToIndex,
   setBloomScrollDuration,
 } from "../Lyrics/LyricsVirtualizer.ts";
+import { $romanization } from "../../utils/uiState.ts";
 import { IsScrollbarDragging } from "./Simplebar/ScrollSimplebar.ts";
 import { IsBGLine, PickScrollLineIndex } from "./ScrollTarget.ts";
-
-// Define intersection types that include _LineIndex
-type LyricsLineWithIndex = LyricsLine & { _LineIndex: number };
-type LyricsSyllableWithIndex = LyricsSyllable & { _LineIndex: number };
-type EnhancedLyricsItem = LyricsLineWithIndex | LyricsSyllableWithIndex;
 
 // Define proper types for variables
 let lastLine: HTMLElement | null = null;
@@ -47,7 +44,68 @@ let isUserScrolling = false;
 let lastUserScrollTime = 0;
 let lastPosition: number = 0;
 const USER_SCROLL_COOLDOWN = 750; // 0.75 second cooldown
-// const POSITION_THRESHOLD = 500; // 500ms threshold for start/end detection
+
+// Cached DOM references and height to avoid repeated queries and layout reads per frame
+let cachedScrollContainer: HTMLElement | null = null;
+let cachedPageRoot: Element | null = null;
+let cachedLyricsContent: HTMLElement | null = null;
+let cachedContainerForHeight: HTMLElement | null = null;
+let cachedClientHeight = 0;
+
+// Snapshot of the last processed paused frame so idle paused ticks short-circuit safely
+let lastPausedLines: LyricsLine[] | LyricsSyllable[] | null = null;
+let lastPausedType: LyricsType | null = null;
+let lastPausedCompact = false;
+let lastPausedRomanized = false;
+let lastPausedLeadOffset = -1;
+let lastPausedContainer: HTMLElement | null = null;
+let lastPausedBloomTimed = false;
+let lastPausedBloomEarly = false;
+
+function clearPausedSnapshot() {
+  lastPausedLines = null;
+  lastPausedType = null;
+  lastPausedContainer = null;
+}
+
+function getCachedScrollElement(scrollSimplebar: any): HTMLElement | undefined {
+  const el = scrollSimplebar?.getScrollElement() as HTMLElement | undefined;
+  if (!el) {
+    cachedScrollContainer = null;
+    cachedPageRoot = null;
+    cachedContainerForHeight = null;
+    cachedClientHeight = 0;
+    return undefined;
+  }
+  if (el !== cachedScrollContainer) {
+    cachedScrollContainer = el;
+    cachedPageRoot = el.closest("#SpicyLyricsPage");
+    cachedContainerForHeight = null;
+    cachedClientHeight = 0;
+  } else if (!cachedPageRoot?.isConnected || !cachedPageRoot.contains(el)) {
+    cachedPageRoot = el.closest("#SpicyLyricsPage");
+  }
+  return el;
+}
+
+function getCachedLyricsContent(): HTMLElement | null {
+  if (cachedLyricsContent?.isConnected && PageContainer?.contains(cachedLyricsContent)) {
+    return cachedLyricsContent;
+  }
+  cachedLyricsContent =
+    PageContainer?.querySelector<HTMLElement>(".LyricsContainer .LyricsContent") ?? null;
+  return cachedLyricsContent;
+}
+
+function getCachedClientHeight(container: HTMLElement): number {
+  if (cachedContainerForHeight === container && cachedClientHeight > 0) {
+    return cachedClientHeight;
+  }
+  const height = container.clientHeight;
+  cachedContainerForHeight = container;
+  cachedClientHeight = height;
+  return height;
+}
 
 // Force scroll queue mechanism
 let forceScrollQueued = false;
@@ -79,9 +137,30 @@ const lyricsContentObserver = new ResizeObserver(() => {
   ResetLastLine();
 });
 
+// Observe the scroll container separately so vertical-only height changes clear cachedClientHeight
+const scrollContainerObserver = new ResizeObserver(() => {
+  cachedContainerForHeight = null;
+  cachedClientHeight = 0;
+});
+let observedHeightContainer: HTMLElement | null = null;
+
+function ensureScrollContainerObserver(el: HTMLElement | undefined) {
+  if (!el) {
+    if (observedHeightContainer) {
+      scrollContainerObserver.disconnect();
+      observedHeightContainer = null;
+    }
+    return;
+  }
+  if (observedHeightContainer === el) return;
+  scrollContainerObserver.disconnect();
+  scrollContainerObserver.observe(el);
+  observedHeightContainer = el;
+}
+
 // Function to setup the observer
 function setupLyricsContentObserver() {
-  const lyricsContent = PageContainer?.querySelector(".LyricsContainer .LyricsContent");
+  const lyricsContent = getCachedLyricsContent();
   if (lyricsContent) {
     // Ensure we don't observe multiple times if called again
     lyricsContentObserver.disconnect();
@@ -102,7 +181,9 @@ const ScrollToActiveIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
 // Where the Lyrics / Queue switch is up (QueueView.ts), the button takes a seat in its capsule, which
 // opens to fit it (QueueView.css). Everywhere else it floats at the lyrics column's edge.
 function ScrollToActiveHome(): { container: HTMLElement; seat: boolean } | null {
-  const seat = PageContainer?.querySelector<HTMLElement>(".ContentBox > .ViewSwitch .ViewSwitchSeat_Scroll");
+  const seat = PageContainer?.querySelector<HTMLElement>(
+    ".ContentBox > .ViewSwitch .ViewSwitchSeat_Scroll"
+  );
   if (seat) return { container: seat, seat: true };
   const container = PageContainer?.querySelector<HTMLElement>(".LyricsContainer");
   return container ? { container, seat: false } : null;
@@ -122,7 +203,10 @@ function DropScrollToActiveButton() {
 // whatever it was showing.
 Global.Event.listen("view-switch:changed", () => {
   const direction = shownDirection;
-  if (scrollToActiveButton && scrollToActiveButton.parentElement !== ScrollToActiveHome()?.container)
+  if (
+    scrollToActiveButton &&
+    scrollToActiveButton.parentElement !== ScrollToActiveHome()?.container
+  )
     DropScrollToActiveButton();
   shownDirection = null;
   SetScrollToActiveDirection(direction);
@@ -167,7 +251,10 @@ function GetScrollToActiveButton(): HTMLButtonElement | null {
       scrollElement.dispatchEvent(new WheelEvent("wheel", event));
       const lines = event.deltaMode === WheelEvent.DOM_DELTA_LINE;
       const pages = event.deltaMode === WheelEvent.DOM_DELTA_PAGE;
-      scrollElement.scrollBy(0, event.deltaY * (lines ? 40 : pages ? scrollElement.clientHeight : 1));
+      scrollElement.scrollBy(
+        0,
+        event.deltaY * (lines ? 40 : pages ? scrollElement.clientHeight : 1)
+      );
     },
     { passive: false }
   );
@@ -209,7 +296,9 @@ let sideRoot: HTMLElement | null = null;
 let sideLine: HTMLElement | null = null;
 let side: ActiveLineDirection | null = null;
 let sideRefreshFrame: number | null = null;
-let sideItem: EnhancedLyricsItem | null = null;
+let sideLineIndex = -1;
+let sideLineElem: HTMLElement | null = null;
+let sideLines: LyricsLine[] | LyricsSyllable[] | null = null;
 
 // Shown only while a hand scroll holds auto-scroll off, so the glide back from a click (whose
 // scroll keeps the line out of view until it lands) never brings it up again.
@@ -225,7 +314,9 @@ function StopObservingActiveLine() {
   sideRoot = null;
   sideLine = null;
   side = null;
-  sideItem = null;
+  sideLineIndex = -1;
+  sideLineElem = null;
+  sideLines = null;
 }
 
 function ObserveActiveLine(container: HTMLElement, LineElem: HTMLElement) {
@@ -263,9 +354,15 @@ function RefreshActiveLineSide() {
   });
 }
 
-function TrackActiveLineSide(container: HTMLElement, line: EnhancedLyricsItem) {
-  sideItem = line;
-  const LineElem = line.HTMLElement as HTMLElement | undefined;
+function TrackActiveLineSide(
+  container: HTMLElement,
+  lines: LyricsLine[] | LyricsSyllable[],
+  lineIndex: number
+) {
+  const LineElem = lines[lineIndex]?.HTMLElement as HTMLElement | undefined;
+  sideLines = lines;
+  sideLineIndex = lineIndex;
+  sideLineElem = LineElem ?? null;
   if (LineElem?.isConnected) {
     ObserveActiveLine(container, LineElem);
   } else {
@@ -278,9 +375,9 @@ function TrackActiveLineSide(container: HTMLElement, line: EnhancedLyricsItem) {
     side =
       first === undefined || last === undefined
         ? null
-        : line._LineIndex < first
+        : lineIndex < first
           ? "Above"
-          : line._LineIndex > last
+          : lineIndex > last
             ? "Below"
             : null;
   }
@@ -290,23 +387,20 @@ function TrackActiveLineSide(container: HTMLElement, line: EnhancedLyricsItem) {
 // Glides to the line the button points at and hands scrolling back. Scrolled straight from here,
 // because a queued scroll waits for a line being sung, which the intro doesn't have.
 function ScrollBackToLine() {
-  const container = currentSimpleBarInstance?.getScrollElement() as HTMLElement | undefined;
-  const LineElem = sideItem?.HTMLElement as HTMLElement | undefined;
-  if (!container || !sideItem || !LineElem || !allowForceScrolling) return;
+  const container = getCachedScrollElement(currentSimpleBarInstance);
+  const lineElem = sideLines?.[sideLineIndex]?.HTMLElement ?? sideLineElem;
+  if (!container || sideLineIndex < 0 || !lineElem || !allowForceScrolling) return;
   isUserScrolling = false;
-  lastLine = LineElem;
-  PageContainer?.querySelector(".LyricsContainer .LyricsContent")?.classList.remove("HideLineBlur");
-  ScrollTo(container, LineElem, false, GetScrollType(), sideItem._LineIndex, true);
+  lastLine = lineElem;
+  getCachedLyricsContent()?.classList.remove("HideLineBlur");
+  ScrollTo(container, lineElem, false, GetScrollType(), sideLineIndex, true);
 }
 
 // Between lines, the next one to be sung; after the last, the last.
-function LineAfter(
-  Lines: LyricsLine[] | LyricsSyllable[],
-  position: number
-): EnhancedLyricsItem | null {
+function LineAfter(Lines: LyricsLine[] | LyricsSyllable[], position: number): number {
   const next = Lines.findIndex((line) => line.StartTime > position && !IsBGLine(line));
-  const index = next !== -1 ? next : Lines.length - 1;
-  return index >= 0 ? ({ ...Lines[index], _LineIndex: index } as EnhancedLyricsItem) : null;
+  if (next !== -1) return next;
+  return Lines.length - 1;
 }
 
 function handleUserScroll(ScrollSimplebar: any | null) {
@@ -316,17 +410,13 @@ function handleUserScroll(ScrollSimplebar: any | null) {
   if (!isUserScrolling) {
     isUserScrolling = true;
     // Add HideLineBlur class when user starts scrolling
-    const lyricsContent = PageContainer?.querySelector(
-      ".LyricsContainer .LyricsContent"
-    );
+    const lyricsContent = getCachedLyricsContent();
     if (lyricsContent) {
       lyricsContent.classList.add("HideLineBlur");
     } else {
-      // --- NEW: Add warning if element not found ---
       console.warn(
         "SpicyLyrics: Could not find .LyricsContent in handleUserScroll to add HideLineBlur."
       );
-      // --- END NEW ---
     }
   }
   lastUserScrollTime = performance.now();
@@ -343,10 +433,12 @@ export function InitializeScrollEvents(ScrollSimplebar: any) {
   // --- END NEW ---
 
   // Setup the observer
+  cachedLyricsContent = null;
   setupLyricsContentObserver();
 
   // Add scroll event listener
-  const scrollElement = ScrollSimplebar?.getScrollElement();
+  const scrollElement = getCachedScrollElement(ScrollSimplebar);
+  ensureScrollContainerObserver(scrollElement);
   if (scrollElement && wheelHandler && touchMoveHandler && scrollHandler) {
     // Check handlers exist
     // Remove potential old listeners first (optional, but safer if called multiple times)
@@ -410,13 +502,13 @@ const SetBloomFocus = (el: HTMLElement | null) => {
   el?.classList.add("BloomFocus");
 };
 
-
-const GetScrollLine = (Lines: LyricsLine[] | LyricsSyllable[], ProcessedPosition: number) => {
-  if ($currentLyricsType.get() === "Static" || $currentLyricsType.get() === "None" || !Lines)
-    return;
-  const index = PickScrollLineIndex(Lines, ProcessedPosition);
-  if (index === null) return null;
-  return { ...Lines[index], _LineIndex: index } as EnhancedLyricsItem;
+const GetScrollLine = (
+  Lines: LyricsLine[] | LyricsSyllable[],
+  ProcessedPosition: number
+): number => {
+  const type = $currentLyricsType.get();
+  if (type === "Static" || type === "None" || !Lines) return -1;
+  return PickScrollLineIndex(Lines, ProcessedPosition) ?? -1;
 };
 
 // Gap above the active line in "Top" scrolling. A resized popup can leave only
@@ -424,7 +516,7 @@ const GetScrollLine = (Lines: LyricsLine[] | LyricsSyllable[], ProcessedPosition
 // so in PiP it shrinks with the viewport, staying just inside the mask's top
 // fade, which scales too (.spicy-pip-wrapper in Lyrics/main.css).
 const GetTopScrollOffset = (container: HTMLElement) =>
-  IsPIP ? Math.min(50, Math.round(container.clientHeight * 0.2)) : 85;
+  IsPIP ? Math.min(50, Math.round(getCachedClientHeight(container) * 0.2)) : 85;
 
 // Push on the active line in "Center" scrolling. In Fullscreen and Cinema View it
 // goes further for Bloom, and for any renderer style with Player Below the Cover
@@ -432,7 +524,9 @@ const GetTopScrollOffset = (container: HTMLElement) =>
 // Not while Canvas Stage shows a canvas (.CanvasImmersive): the lines keep the
 // usual offset there.
 const GetCenterScrollOffset = (container: HTMLElement) => {
-  const page = container.closest("#SpicyLyricsPage")?.classList;
+  const page = (
+    container === cachedScrollContainer ? cachedPageRoot : container.closest("#SpicyLyricsPage")
+  )?.classList;
   if (!page?.contains("Fullscreen") || page.contains("CanvasImmersive")) return 60;
   return lyricsUseRefreshedLayout() || page.contains("Exp_PlayerBelowCover") ? 85 : 60;
 };
@@ -517,7 +611,7 @@ function ScrollStaticLyrics(ScrollSimplebar: any) {
     });
   }
   const pace = staticPace.pace;
-  const container = ScrollSimplebar?.getScrollElement() as HTMLElement | undefined;
+  const container = getCachedScrollElement(ScrollSimplebar);
   if (!pace || !container) {
     SetScrollToActiveDirection(null);
     return;
@@ -540,8 +634,9 @@ function ScrollStaticLyrics(ScrollSimplebar: any) {
     staticScrollY = container.scrollTop;
   }
   const distance = target - staticScrollY;
+  const viewHeight = getCachedClientHeight(container);
   // A hand scroll that left the point being sung half a screen or more away holds auto-scroll off.
-  const scrolledAway = lastUserScrollTime !== 0 && Math.abs(distance) > container.clientHeight / 2;
+  const scrolledAway = lastUserScrollTime !== 0 && Math.abs(distance) > viewHeight / 2;
   SetScrollToActiveDirection(scrolledAway ? (distance < 0 ? "Above" : "Below") : null);
   // After a hand scroll, take over again once it has settled with the point being sung in view.
   if (lastUserScrollTime) {
@@ -557,7 +652,7 @@ function ScrollStaticLyrics(ScrollSimplebar: any) {
   }
   // Eased toward the target each frame; more than a screen away (new lyrics, a seek) it jumps.
   const next =
-    Math.abs(distance) > container.clientHeight && !staticReturning
+    Math.abs(distance) > viewHeight && !staticReturning
       ? target
       : staticScrollY + distance * (1 - Math.exp(-frameMs / 200));
   staticScrollY = setLyricsScrollPosition(next);
@@ -603,35 +698,55 @@ export function ScrollToActiveLine(ScrollSimplebar: any) {
   // Check if a force scroll was queued
   const isForceScrollQueued = forceScrollQueued;
   const isSmoothForceScrollQueued = smoothForceScrollQueued;
-
-  //if (Spicetify.Platform.History.location.pathname === "/SpicyLyrics") {
+  const container = getCachedScrollElement(ScrollSimplebar);
   const Position = SpotifyPlayer.GetPosition();
-  // Early scroll: pick the scroll target as if the clock were this far ahead, so
-  // the list starts moving before the line lights up instead of snapping to it
-  // the moment it does. Only the target changes — line states (Status) still
-  // follow the real position.
-  // Bloom times its own scroll, except while sung lines are faded away. Only in
-  // Popup Lyrics and the Now Playing card does it also start that scroll early;
-  // elsewhere Early Scroll decides, as it does for Spring.
-  const page = ScrollSimplebar?.getScrollElement()?.closest("#SpicyLyricsPage");
+  const page = cachedPageRoot;
   const bloomTimed = lyricsUseRefreshedLayout() && !fadesAwayPreviousLines(page);
-  let PositionOffset = $scrollLeadEnabled.get() ? Math.max(0, $scrollLeadMs.get()) : 0;
+  const baseLeadOffset = $scrollLeadEnabled.get() ? Math.max(0, $scrollLeadMs.get()) : 0;
   const bloomEarly = bloomTimed && (IsPIP || !!page?.classList.contains("CardMode"));
+  const compact = IsCompactMode();
+  const romanized = $romanization.get();
+
+  // While paused with no seek, reset, toggle, drag, or active scroll animation, skip redundant work.
+  if (
+    !SpotifyPlayer.IsPlaying &&
+    lastLine !== null &&
+    !isForceScrollQueued &&
+    !isSmoothForceScrollQueued &&
+    !isUserScrolling &&
+    lastUserScrollTime === 0 &&
+    !IsScrollbarDragging() &&
+    !isLyricsListMoving() &&
+    Position === lastPosition &&
+    Lines === lastPausedLines &&
+    currentType === lastPausedType &&
+    compact === lastPausedCompact &&
+    romanized === lastPausedRomanized &&
+    baseLeadOffset === lastPausedLeadOffset &&
+    container === lastPausedContainer &&
+    bloomTimed === lastPausedBloomTimed &&
+    bloomEarly === lastPausedBloomEarly
+  ) {
+    return;
+  }
+
+  let PositionOffset = baseLeadOffset;
   if (bloomTimed) {
     const scroll = GetBloomScroll(Lines, Position);
     setBloomScrollDuration(scroll.Ms);
     if (bloomEarly) PositionOffset = scroll.LeadMs;
   }
   const ProcessedPosition = Position + PositionOffset;
-  const currentLine = GetScrollLine(Lines, ProcessedPosition) as EnhancedLyricsItem | null;
-  SetBloomFocus(bloomTimed ? (currentLine?.HTMLElement ?? null) : null);
+  const currentLineIndex = GetScrollLine(Lines, ProcessedPosition);
+  const currentLineElem = currentLineIndex >= 0 ? Lines[currentLineIndex]?.HTMLElement : undefined;
+  SetBloomFocus(bloomTimed ? (currentLineElem ?? null) : null);
   // Once the scroll has moved on early, the lines above it count as sung.
-  setEarlySungBefore(bloomEarly && currentLine ? currentLine._LineIndex : -1);
+  setEarlySungBefore(bloomEarly && currentLineIndex >= 0 ? currentLineIndex : -1);
 
   // Before the returns below, which skip the rest in the intro and outro.
-  const sideTarget = currentLine ?? LineAfter(Lines, ProcessedPosition);
-  const sideContainer = ScrollSimplebar?.getScrollElement() as HTMLElement | undefined;
-  if (sideTarget && sideContainer) TrackActiveLineSide(sideContainer, sideTarget);
+  const sideTargetIndex =
+    currentLineIndex >= 0 ? currentLineIndex : LineAfter(Lines, ProcessedPosition);
+  if (sideTargetIndex >= 0 && container) TrackActiveLineSide(container, Lines, sideTargetIndex);
 
   let notSungCount = 0;
   let activeCount = 0;
@@ -647,25 +762,37 @@ export function ScrollToActiveLine(ScrollSimplebar: any) {
   const allLinesSung = sungCount === Lines.length;
   const shouldForceScroll = isForceScrollQueued || lastLine == null;
 
+  const savePausedSnapshot = () => {
+    lastPausedLines = Lines;
+    lastPausedType = currentType;
+    lastPausedCompact = compact;
+    lastPausedRomanized = romanized;
+    lastPausedLeadOffset = baseLeadOffset;
+    lastPausedContainer = container ?? null;
+    lastPausedBloomTimed = bloomTimed;
+    lastPausedBloomEarly = bloomEarly;
+  };
+
   if (
     shouldForceScroll ||
     (!SpotifyPlayer.IsPlaying && lastPosition !== Position) ||
     (lastPosition !== 0 && wasDrasticPositionChange(lastPosition ?? 0, Position))
   ) {
-    if (!allowForceScrolling) return;
-    const container = ScrollSimplebar?.getScrollElement() as HTMLElement;
-    if (!container) return;
+    if (!allowForceScrolling || !container) return;
     isUserScrolling = false;
-    const scrollToLine = allLinesSung
-      ? Lines[Lines.length - 1]?.HTMLElement
-      : currentLine?.HTMLElement;
+    const scrollToLine = allLinesSung ? Lines[Lines.length - 1]?.HTMLElement : currentLineElem;
     if (!scrollToLine) return;
     lastLine = scrollToLine;
-    const forceScrollLineIndex = allLinesSung ? Lines.length - 1 : currentLine?._LineIndex;
+    const forceScrollLineIndex = allLinesSung
+      ? Lines.length - 1
+      : currentLineIndex >= 0
+        ? currentLineIndex
+        : undefined;
     ScrollTo(
       container,
       scrollToLine,
-      shouldForceScroll || (lastPosition !== 0 && wasDrasticPositionChange(lastPosition ?? 0, Position)),
+      shouldForceScroll ||
+        (lastPosition !== 0 && wasDrasticPositionChange(lastPosition ?? 0, Position)),
       GetScrollType(),
       forceScrollLineIndex
     );
@@ -673,6 +800,7 @@ export function ScrollToActiveLine(ScrollSimplebar: any) {
       forceScrollQueued = false; // Reset the queue after using it
     }
     lastPosition = Position;
+    savePausedSnapshot();
     return;
   }
 
@@ -683,106 +811,56 @@ export function ScrollToActiveLine(ScrollSimplebar: any) {
   if (IsScrollbarDragging()) handleUserScroll(ScrollSimplebar);
 
   if (isSmoothForceScrollQueued) {
-    if (!allowForceScrolling) return;
-    const container = ScrollSimplebar?.getScrollElement() as HTMLElement;
-    if (!container) return;
+    if (!allowForceScrolling || !container) return;
     isUserScrolling = false;
-    const scrollToLine = allLinesSung
-      ? Lines[Lines.length - 1]?.HTMLElement
-      : currentLine?.HTMLElement;
+    const scrollToLine = allLinesSung ? Lines[Lines.length - 1]?.HTMLElement : currentLineElem;
     if (!scrollToLine) return;
     lastLine = scrollToLine;
-    const smoothScrollLineIndex = allLinesSung ? Lines.length - 1 : currentLine?._LineIndex;
+    const smoothScrollLineIndex = allLinesSung
+      ? Lines.length - 1
+      : currentLineIndex >= 0
+        ? currentLineIndex
+        : undefined;
     ScrollTo(container, scrollToLine, false, GetScrollType(), smoothScrollLineIndex);
     if (smoothForceScrollQueued) {
       smoothForceScrollQueued = false; // Reset the queue after using it
     }
+    savePausedSnapshot();
     return;
   }
 
   if (!Lines) return;
 
-  // --- NEW: Check conditions to scroll to top ---
-
   if (allLinesNotSung || oneActiveNoSung) {
-    /*  const container = ScrollSimplebar?.getScrollElement() as HTMLElement;
-            if (container) {
-                const timeSinceLastScroll = performance.now() - lastUserScrollTime;
-                // Only auto-scroll if user hasn't scrolled recently
-                if (timeSinceLastScroll > USER_SCROLL_COOLDOWN && !isUserScrolling) {
-                    isUserScrolling = false;
-                    const lyricsContent = PageContainer?.querySelector(".LyricsContainer .LyricsContent");
-                    if (lyricsContent) {
-                        lyricsContent.classList.remove("HideLineBlur");
-                    }
-                    // Use smooth scrolling to top
-                    container.scrollTop = 0;
-                }
-                return; // Exit early after handling scroll to top
-            } */
-    if (scrolledToFirstLine) return;
+    if (scrolledToFirstLine) {
+      savePausedSnapshot();
+      return;
+    }
     QueueSmoothForceScroll();
     scrolledToFirstLine = true;
+    clearPausedSnapshot();
   }
-  // --- END NEW ---
-
-  // Check if all lines are sung
 
   if (allLinesSung) {
-    /* const container = ScrollSimplebar?.getScrollElement() as HTMLElement;
-            if (container) {
-                const timeSinceLastScroll = performance.now() - lastUserScrollTime;
-
-                // Only auto-scroll if user hasn't scrolled recently
-                if (timeSinceLastScroll > USER_SCROLL_COOLDOWN && !isUserScrolling) {
-                    isUserScrolling = false;
-                    // Remove HideLineBlur class when auto-scroll resumes
-                    const lyricsContent = PageContainer?.querySelector(".LyricsContainer .LyricsContent");
-                    if (lyricsContent) {
-                        lyricsContent.classList.remove("HideLineBlur");
-                    }
-                    // Get the last line element to scroll to
-                    const lastLineElement = Lines[Lines.length - 1].HTMLElement as HTMLElement;
-                    ScrollIntoCenterViewCSS(container, lastLineElement, true);
-                }
-                return;
-            } */
-    if (scrolledToLastLine) return;
+    if (scrolledToLastLine) {
+      savePausedSnapshot();
+      return;
+    }
     QueueSmoothForceScroll();
     scrolledToLastLine = true;
+    clearPausedSnapshot();
   }
 
-  // Handle start of track
-  //if (Position <= POSITION_THRESHOLD) {
-  /* const container = ScrollSimplebar?.getScrollElement() as HTMLElement;
-            if (container) {
-                // Use smooth scrolling to top
-                container.scrollTop = 0;
-                return;
-            } */
-  /* QueueForceScroll();
-        } */
+  Continue(currentLineIndex);
 
-  // Handle end of track
-  /* if (ProcessedPosition >= TrackDuration - POSITION_THRESHOLD) {
-            /* const container = ScrollSimplebar?.getScrollElement() as HTMLElement;
-            if (container) {
-                // Use smooth scrolling to bottom
-                container.scrollTop = container.scrollHeight;
-                return;
-            } 
-            QueueForceScroll();
-        } */
+  if (!smoothForceScrollQueued && !forceScrollQueued) {
+    savePausedSnapshot();
+  }
 
-
-  Continue(currentLine);
-
-  function Continue(currentLine: EnhancedLyricsItem | null) {
-    if (currentLine) {
-      const LineElem = currentLine?.HTMLElement as HTMLElement;
-      if (!LineElem) return;
-      const container = ScrollSimplebar?.getScrollElement() as HTMLElement;
-      if (!container) return;
+  function Continue(lineIndex: number) {
+    if (lineIndex >= 0) {
+      const LineElem = Lines[lineIndex]?.HTMLElement as HTMLElement | undefined;
+      if (!LineElem || !container) return;
       const now = performance.now();
       const timeSinceLastScroll = now - lastUserScrollTime;
 
@@ -801,7 +879,7 @@ export function ScrollToActiveLine(ScrollSimplebar: any) {
         const elementOffsetTop = LineElem.offsetTop;
         const elementBottom = elementOffsetTop + LineElem.clientHeight;
         const viewportTop = container.scrollTop;
-        const viewportBottom = viewportTop + container.clientHeight;
+        const viewportBottom = viewportTop + getCachedClientHeight(container);
 
         const visibleTop = Math.max(elementOffsetTop, viewportTop);
         const visibleBottom = Math.min(elementBottom, viewportBottom);
@@ -814,54 +892,12 @@ export function ScrollToActiveLine(ScrollSimplebar: any) {
         lastViewportContainer = container;
       }
 
-      // When virtualizer is active, detached (off-screen) elements have offsetTop=0,
-      // making the standard viewport check unreliable. Use isConnected as a proxy:
-      // mounted elements are near the current scroll position (within overscan), so
-      // treating them as "in viewport" is close enough. Detached elements mean the
-      // user scrolled far away — preserve the original no-scroll behavior.
       const isLineInViewport = hasVirtualizer ? LineElem.isConnected : lastIsLineInViewport;
-
       const isSameLine = lastLine === LineElem;
 
-      /*
-                for (let i = 0; i < Lines.length; i++) {
-                    const line = Lines[i];
-                    if (line.HTMLElement) {
-                        const container = ScrollSimplebar?.getScrollElement() as HTMLElement;
-                        if (!container) return;
-                        const LineElem = line.HTMLElement;
-                        const lineRect = LineElem.getBoundingClientRect();
-                        const containerRect = container.getBoundingClientRect();
-                        const isLineInViewport = lineRect.top >= containerRect.top && lineRect.bottom <= containerRect.bottom;
-
-                        if (!isLineInViewport) {
-                            if (!LineElem.classList.contains("NotInViewport")) LineElem.classList.add("NotInViewport")
-                        } else {
-                            if (LineElem.classList.contains("NotInViewport")) LineElem.classList.remove("NotInViewport")
-                        }
-                    }
-                } */
-
-      // If this is the first line (no previous line), force scroll without checks
-      /* if (!shouldForceScroll) {
-                    isUserScrolling = false;
-                    lastLine = LineElem;
-                    ScrollIntoCenterViewCSS(container, LineElem, true);
-                    return;
-                } */
-
-      // Only auto-scroll if BOTH conditions are met:
-      // 1. User hasn't scrolled in the last second (cooldown passed)
-      // 2. AND the active line is in viewport
       if (timeSinceLastScroll > USER_SCROLL_COOLDOWN && isLineInViewport) {
-        // --- REVISED LOGIC for resuming auto-scroll ---
-        //const wasUserScrolling = isUserScrolling; // Capture state before changing
         isUserScrolling = false;
-        // Remove HideLineBlur class ONLY if we were user scrolling
-        //if (wasUserScrolling) {
-        const lyricsContent = PageContainer?.querySelector(
-          ".LyricsContainer .LyricsContent"
-        );
+        const lyricsContent = getCachedLyricsContent();
         if (lyricsContent) {
           if (lyricsContent.classList.contains("HideLineBlur")) {
             lyricsContent.classList.remove("HideLineBlur");
@@ -871,12 +907,10 @@ export function ScrollToActiveLine(ScrollSimplebar: any) {
             "SpicyLyrics: Could not find .LyricsContent in ScrollToActiveLine to remove HideLineBlur."
           );
         }
-        //}
-        // Scroll if the line is different from the last auto-scrolled line
         if (!isSameLine) {
           lastLine = LineElem;
           const Scroll = () => {
-            ScrollTo(container, LineElem, false, GetScrollType(), currentLine._LineIndex);
+            ScrollTo(container, LineElem, false, GetScrollType(), lineIndex);
             scrolledToLastLine = false;
             scrolledToFirstLine = false;
           };
@@ -887,11 +921,9 @@ export function ScrollToActiveLine(ScrollSimplebar: any) {
           if (
             !$smoothScrolling.get() &&
             !lyricsUseRefreshedLayout() &&
-            Lines[currentLine._LineIndex - 1] &&
-            Lines[currentLine._LineIndex - 1].DotLine === true
+            Lines[lineIndex - 1] &&
+            Lines[lineIndex - 1].DotLine === true
           ) {
-            // Skip if a song change, seek or reset moved on in the meantime —
-            // the captured index would scroll the new lyrics to a stale line.
             setTimeout(() => {
               if (lastLine === LineElem) Scroll();
             }, 240);
@@ -899,12 +931,9 @@ export function ScrollToActiveLine(ScrollSimplebar: any) {
             Scroll();
           }
         }
-        // --- END REVISED LOGIC ---
       }
-
     }
   }
-  //}
 }
 
 // Function to queue a force scroll for the next frame
@@ -922,6 +951,11 @@ export function ResetLastLine() {
   lastViewportContainer = null;
   lastIsLineInViewport = false;
   lastViewportCheckTime = 0;
+  cachedContainerForHeight = null;
+  cachedClientHeight = 0;
+  cachedLyricsContent = null;
+  cachedPageRoot = null;
+  clearPausedSnapshot();
   RefreshActiveLineSide();
   SetScrollToActiveDirection(null);
   isUserScrolling = false;
@@ -931,14 +965,12 @@ export function ResetLastLine() {
   smoothForceScrollQueued = false;
   scrolledToLastLine = false;
   scrolledToFirstLine = false;
-  // Also disconnect observer on reset if needed, though setup handles disconnect now
-  // lyricsContentObserver.disconnect();
 }
 
 // --- NEW: Cleanup Function ---
 export function CleanupScrollEvents() {
   // Remove scroll listeners
-  const scrollElement = currentSimpleBarInstance?.getScrollElement();
+  const scrollElement = cachedScrollContainer ?? currentSimpleBarInstance?.getScrollElement();
   if (scrollElement) {
     if (wheelHandler) {
       scrollElement.removeEventListener("wheel", wheelHandler);
@@ -953,6 +985,8 @@ export function CleanupScrollEvents() {
 
   // Disconnect observer
   lyricsContentObserver?.disconnect();
+  scrollContainerObserver.disconnect();
+  observedHeightContainer = null;
 
   // The window focus/resize listeners stay: they are added once at module load,
   // and this runs on every lyrics apply, so removing them here dropped them for
@@ -960,6 +994,12 @@ export function CleanupScrollEvents() {
 
   // Reset module variables
   currentSimpleBarInstance = null;
+  cachedScrollContainer = null;
+  cachedPageRoot = null;
+  cachedLyricsContent = null;
+  cachedContainerForHeight = null;
+  cachedClientHeight = 0;
+  clearPausedSnapshot();
   wheelHandler = null;
   touchMoveHandler = null;
   scrollHandler = null;
@@ -970,6 +1010,5 @@ export function CleanupScrollEvents() {
   scrolledToFirstLine = false;
   staticReturning = false;
   SetScrollToActiveDirection(null);
-  //console.log("SpicyLyrics scroll events cleaned up."); // Optional log
 }
 // --- END NEW ---

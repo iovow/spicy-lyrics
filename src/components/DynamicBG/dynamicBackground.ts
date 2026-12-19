@@ -11,7 +11,10 @@ import { COVER_PLACEHOLDER_URL, SpotifyPlayer } from "../Global/SpotifyPlayer.ts
 import ArtistVisuals from "./ArtistVisuals/Main.ts";
 import { PageContainer } from "../Pages/PageView.ts";
 import Kawarp, { type KawarpOptions } from "@kawarp/core";
-import { BackgroundAnimationController, type AudioAnalysisData } from "./BackgroundAnimationController.ts";
+import {
+  BackgroundAnimationController,
+  type AudioAnalysisData,
+} from "./BackgroundAnimationController.ts";
 import { getDynamicAudioAnalysis } from "../../utils/audioAnalysis.ts";
 import Logger from "../../utils/Logger.ts";
 import { onAnimationFrame } from "../../utils/AnimationFrameLoop.ts";
@@ -32,7 +35,7 @@ export const KawarpOptionsStatic: KawarpOptions = {
   transitionDuration: 500,
   tintIntensity: 0,
   scale: 1,
-}
+};
 
 const PAUSED_SPEED = 0.1;
 let calm = false;
@@ -67,6 +70,54 @@ function playKawarp(kawarp: Kawarp) {
   loop.animationId = null;
 }
 
+const kawarpListeners = new Set<() => void>();
+
+export function onKawarpMapChange(callback: () => void): () => void {
+  kawarpListeners.add(callback);
+  return () => {
+    kawarpListeners.delete(callback);
+  };
+}
+
+export function isKawarpActive(key: HTMLElement | string): boolean {
+  const kawarp = KawarpMap.get(key);
+  return Boolean(kawarp && runningKawarps.has(kawarp) && !suspendedKawarpKeys.has(key));
+}
+
+function hasAnyActiveKawarp(): boolean {
+  for (const [key, kawarp] of KawarpMap) {
+    if (runningKawarps.has(kawarp) && !suspendedKawarpKeys.has(key)) return true;
+  }
+  return false;
+}
+
+let stopKawarpLoop: (() => void) | null = null;
+
+export function notifyKawarpMapChange(): void {
+  const active = hasAnyActiveKawarp();
+  if (active && !stopKawarpLoop) {
+    lastMotionFrame = null;
+    stopKawarpLoop = onAnimationFrame(renderKawarpFrame);
+  } else if (!active && stopKawarpLoop) {
+    stopKawarpLoop();
+    stopKawarpLoop = null;
+    lastMotionFrame = null;
+  }
+  for (const listener of kawarpListeners) listener();
+}
+
+export function isKawarpSuspended(key: HTMLElement | string): boolean {
+  return suspendedKawarpKeys.has(key);
+}
+
+export function deleteKawarp(key: HTMLElement | string): void {
+  const kawarp = KawarpMap.get(key);
+  if (!kawarp) return;
+  KawarpMap.delete(key);
+  kawarp.dispose();
+  notifyKawarpMapChange();
+}
+
 function startKawarp(kawarp: Kawarp) {
   if (runningKawarps.has(kawarp)) return;
   playKawarp(kawarp);
@@ -75,6 +126,7 @@ function startKawarp(kawarp: Kawarp) {
   for (const key of suspendedKawarpKeys) {
     if (KawarpMap.get(key) === kawarp) kawarp.stop();
   }
+  notifyKawarpMapChange();
 }
 
 // Keys whose instance is fully covered by something else (the canvas backdrop, or
@@ -83,14 +135,17 @@ function startKawarp(kawarp: Kawarp) {
 const suspendedKawarpKeys = new Set<HTMLElement | string>();
 
 export function SetKawarpSuspended(key: HTMLElement | string, suspended: boolean) {
+  if (suspendedKawarpKeys.has(key) === suspended) return;
   if (suspended) suspendedKawarpKeys.add(key);
   else suspendedKawarpKeys.delete(key);
   const kawarp = KawarpMap.get(key);
   // Speed changes skip a suspended instance; it catches up here.
   if (kawarp && !suspended) applyAnimationSpeed(kawarp);
-  if (!kawarp || !runningKawarps.has(kawarp)) return;
-  if (suspended) kawarp.stop();
-  else playKawarp(kawarp);
+  if (kawarp && runningKawarps.has(kawarp)) {
+    if (suspended) kawarp.stop();
+    else playKawarp(kawarp);
+  }
+  notifyKawarpMapChange();
 }
 
 // ─── Music-driven clock ──────────────────────────────────────────────────────
@@ -157,13 +212,11 @@ function setMotionTrack(uri: string, data: AudioAnalysisData | null) {
   motionTrack = { uri, model: data ? new TrackMotion(data) : null };
 }
 
-onAnimationFrame((timestamp) => {
-  if (KawarpMap.size === 0) return;
-  let rendering = false;
-  KawarpMap.forEach((kawarp, key) => {
-    if (runningKawarps.has(kawarp) && !suspendedKawarpKeys.has(key)) rendering = true;
-  });
-  if (!rendering) return;
+function renderKawarpFrame(timestamp: number) {
+  if (!hasAnyActiveKawarp()) {
+    notifyKawarpMapChange();
+    return;
+  }
 
   const reactive = isExperimentEnabled("musicReactiveBackground");
   if (reactive !== motionDriving) handOverClock(reactive);
@@ -191,7 +244,7 @@ onAnimationFrame((timestamp) => {
     if (kawarp.scale !== motionClock.scale) kawarp.scale = motionClock.scale;
     kawarp.renderFrame(motionClock.time);
   });
-});
+}
 
 /**
  * Blur passes for the page background in the main window (the lyrics page, Cinema View
@@ -252,6 +305,7 @@ function retireLayers(host: HTMLElement, keep: Element | null): boolean {
       for (const [key, instance] of KawarpMap) {
         if (instance === kawarp) KawarpMap.delete(key);
       }
+      notifyKawarpMapChange();
     }
     // A timer, not transitionend: that never fires in a hidden window.
     setTimeout(() => {
@@ -294,7 +348,9 @@ const styleForKey = (key: string): BackgroundStyle =>
   key === PAGE_BACKGROUND_KEY ? getBackgroundStyle() : "dynamic";
 
 const toImageUrl = (uri: string) =>
-  uri.startsWith("spotify:image:") ? uri.replace("spotify:image:", "https://i.scdn.co/image/") : uri;
+  uri.startsWith("spotify:image:")
+    ? uri.replace("spotify:image:", "https://i.scdn.co/image/")
+    : uri;
 
 function snapshotTrack(host: HTMLElement, key: string, style: BackgroundStyle): TrackSnapshot {
   const coverUri = SpotifyPlayer.GetCover("large") ?? "";
@@ -341,9 +397,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
  * A source Kawarp can ingest: a fetchable URL (remote covers) or a decoded Blob
  * (local-file art, which can't be fetched).
  */
-type KawarpSource =
-  | { kind: "url"; value: string }
-  | { kind: "blob"; value: Blob };
+type KawarpSource = { kind: "url"; value: string } | { kind: "blob"; value: Blob };
 
 /**
  * Rasterize Spotify local-file artwork into a Blob.
@@ -421,7 +475,14 @@ async function rasterizeDJCover(): Promise<Blob | null> {
     ["jellyfish.bottom", "#1E95D7", 0.4, 0.75],
   ];
   for (const [key, fallback, x, y] of blobs) {
-    const gradient = ctx.createRadialGradient(x * size, y * size, 0, x * size, y * size, size * 0.4);
+    const gradient = ctx.createRadialGradient(
+      x * size,
+      y * size,
+      0,
+      x * size,
+      y * size,
+      size * 0.4
+    );
     gradient.addColorStop(0, color(key, fallback));
     gradient.addColorStop(1, "transparent");
     ctx.fillStyle = gradient;
@@ -531,7 +592,10 @@ function queueKawarpLoad(
       await loadKawarpSource(kawarp, source);
       return !isStale();
     });
-  kawarpLoadChains.set(kawarp, next.catch(() => undefined));
+  kawarpLoadChains.set(
+    kawarp,
+    next.catch(() => undefined)
+  );
   return next;
 }
 
@@ -548,7 +612,8 @@ export default async function ApplyDynamicBackground(host: HTMLElement, key: str
   if (host.closest("#SpicyLyricsPage.CardMode")) return;
   const style = styleForKey(key);
   dynamicBgLogger.debug("Applying background", { key, style });
-  if (key === PAGE_BACKGROUND_KEY) host.closest("#SpicyLyricsPage")?.classList.toggle("NoBackground", style === "none");
+  if (key === PAGE_BACKGROUND_KEY)
+    host.closest("#SpicyLyricsPage")?.classList.toggle("NoBackground", style === "none");
   if (style === "none") {
     retireLayers(host, null);
     return;
@@ -582,7 +647,9 @@ async function applyKawarpBackground(host: HTMLElement, key: string, track: Trac
   // so we can bail before touching any instance when there's nothing to show.
   const source = await resolveKawarpSource(track);
   if (!source) {
-    dynamicBgLogger.warn("No loadable cover for dynamic background; skipping", { cover: track.coverUri });
+    dynamicBgLogger.warn("No loadable cover for dynamic background; skipping", {
+      cover: track.coverUri,
+    });
     return;
   }
 
@@ -591,7 +658,10 @@ async function applyKawarpBackground(host: HTMLElement, key: string, track: Trac
   // instance by then: loading our stale cover would flash the previous track's
   // art, and building a new one on a detached host would leak its render loop.
   if (track.isStale()) {
-    dynamicBgLogger.debug("Track or host changed while resolving dynamic background; skipping stale apply", { key });
+    dynamicBgLogger.debug(
+      "Track or host changed while resolving dynamic background; skipping stale apply",
+      { key }
+    );
     return;
   }
 
@@ -618,7 +688,7 @@ async function applyKawarpBackground(host: HTMLElement, key: string, track: Trac
 
   // An instance whose canvas is gone would otherwise be overwritten here and
   // keep rendering forever.
-  KawarpMap.get(key)?.dispose();
+  deleteKawarp(key);
 
   const kawarp = new Kawarp(canvas, {
     ...KawarpOptionsStatic,
@@ -628,6 +698,7 @@ async function applyKawarpBackground(host: HTMLElement, key: string, track: Trac
   });
   appliedSpeeds.set(kawarp, currentSpeed);
   KawarpMap.set(key, kawarp);
+  notifyKawarpMapChange();
   canvasKawarps.set(canvas, kawarp);
   kawarpCanvases.set(kawarp, canvas);
   host.appendChild(canvas);
@@ -651,7 +722,10 @@ async function applyKawarpBackground(host: HTMLElement, key: string, track: Trac
 }
 
 /** The artist's header image when `style` asks for it, else the cover. */
-async function resolveBackgroundImage(track: TrackSnapshot, style: "artist" | "cover"): Promise<string> {
+async function resolveBackgroundImage(
+  track: TrackSnapshot,
+  style: "artist" | "cover"
+): Promise<string> {
   if (style === "cover" || !track.artistId || !track.trackId) return track.coverUri;
   try {
     return (await ArtistVisuals.ApplyContent(track.artistId, track.trackId)) || track.coverUri;
@@ -672,11 +746,16 @@ export async function PrefetchArtistImage(): Promise<void> {
   );
 }
 
-async function applyImageBackground(host: HTMLElement, track: TrackSnapshot, style: "artist" | "cover") {
+async function applyImageBackground(
+  host: HTMLElement,
+  track: TrackSnapshot,
+  style: "artist" | "cover"
+) {
   const imageUri = await resolveBackgroundImage(track, style);
   if (!imageUri || track.isStale()) return;
 
-  const isCurrent = () => liveLayer(host, ".StaticBackground")?.getAttribute("data-cover-id") === imageUri;
+  const isCurrent = () =>
+    liveLayer(host, ".StaticBackground")?.getAttribute("data-cover-id") === imageUri;
   if (isCurrent()) {
     // Same image under a different style (no artist header): just clear anything else.
     retireLayers(host, liveLayer(host, ".StaticBackground")!);
@@ -716,7 +795,12 @@ interface Palette {
 }
 
 const FALLBACK_COLOR = "18, 18, 18, 1";
-const FALLBACK_PALETTE: Palette = { min: FALLBACK_COLOR, high: FALLBACK_COLOR, deep: FALLBACK_COLOR, wash: FALLBACK_COLOR };
+const FALLBACK_PALETTE: Palette = {
+  min: FALLBACK_COLOR,
+  high: FALLBACK_COLOR,
+  deep: FALLBACK_COLOR,
+  wash: FALLBACK_COLOR,
+};
 const paletteCache = new Map<string, Palette>();
 const PALETTE_CACHE_SIZE = 32;
 
@@ -725,9 +809,12 @@ const rgba = (c: RgbaColor) => `${c.red}, ${c.green}, ${c.blue}, ${c.alpha}`;
 
 async function fetchSpotifyPalette(coverUri: string): Promise<Palette | null> {
   try {
-    const query = await Spicetify.GraphQL.Request(Spicetify.GraphQL.Definitions.getDynamicColorsByUris, {
-      imageUris: [coverUri],
-    });
+    const query = await Spicetify.GraphQL.Request(
+      Spicetify.GraphQL.Definitions.getDynamicColorsByUris,
+      {
+        imageUris: [coverUri],
+      }
+    );
     const colors = query.data.dynamicColors[0];
     const bestFit = colors[colors.bestFit === "LIGHT" ? "light" : "dark"];
     return {
@@ -749,7 +836,11 @@ async function averagePalette(track: TrackSnapshot): Promise<Palette | null> {
     : await fetchCoverBlob(toImageUrl(track.coverUri));
   if (!blob) return null;
   try {
-    const bitmap = await createImageBitmap(blob, { resizeWidth: 8, resizeHeight: 8, resizeQuality: "medium" });
+    const bitmap = await createImageBitmap(blob, {
+      resizeWidth: 8,
+      resizeHeight: 8,
+      resizeQuality: "medium",
+    });
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 8;
     const ctx = canvas.getContext("2d");
@@ -776,9 +867,11 @@ async function getPalette(track: TrackSnapshot): Promise<Palette | null> {
   const cached = paletteCache.get(track.coverUri);
   if (cached) return cached;
   const palette =
-    (track.isLocalCover ? null : await fetchSpotifyPalette(track.coverUri)) ?? (await averagePalette(track));
+    (track.isLocalCover ? null : await fetchSpotifyPalette(track.coverUri)) ??
+    (await averagePalette(track));
   if (!palette) return null;
-  if (paletteCache.size >= PALETTE_CACHE_SIZE) paletteCache.delete(paletteCache.keys().next().value!);
+  if (paletteCache.size >= PALETTE_CACHE_SIZE)
+    paletteCache.delete(paletteCache.keys().next().value!);
   paletteCache.set(track.coverUri, palette);
   return palette;
 }
@@ -830,18 +923,24 @@ function reapplyPageBackground() {
   const contentBox = PageContainer?.querySelector<HTMLElement>(".ContentBox");
   if (!contentBox) return;
   if (!isRefined()) {
-    KawarpMap.get(PAGE_BACKGROUND_KEY)?.dispose();
-    KawarpMap.delete(PAGE_BACKGROUND_KEY);
+    deleteKawarp(PAGE_BACKGROUND_KEY);
     contentBox.querySelectorAll(OWN_LAYERS).forEach((el) => el.remove());
   } else {
     // A canvas still loading belongs to the style being left: its apply is stale now and
     // won't reveal it, and switching back would otherwise find it and skip building one.
-    for (const pending of contentBox.querySelectorAll(":scope > canvas.spicy-dynamic-bg.is-pending")) {
+    let removed = false;
+    for (const pending of contentBox.querySelectorAll(
+      ":scope > canvas.spicy-dynamic-bg.is-pending"
+    )) {
       const kawarp = canvasKawarps.get(pending);
-      if (kawarp && KawarpMap.get(PAGE_BACKGROUND_KEY) === kawarp) KawarpMap.delete(PAGE_BACKGROUND_KEY);
+      if (kawarp && KawarpMap.get(PAGE_BACKGROUND_KEY) === kawarp) {
+        KawarpMap.delete(PAGE_BACKGROUND_KEY);
+        removed = true;
+      }
       kawarp?.dispose();
       pending.remove();
     }
+    if (removed) notifyKawarpMapChange();
   }
   void ApplyDynamicBackground(contentBox, PAGE_BACKGROUND_KEY);
 }
@@ -939,7 +1038,9 @@ Global.Event.listen("playback:playpause", (e: { data?: { isPaused?: boolean } })
   setAnimationSpeed(e?.data?.isPaused ? PAUSED_SPEED : 1);
 });
 
-reducedMotion.addEventListener("change", () => setAnimationSpeed(SpotifyPlayer.IsPlaying ? 1 : PAUSED_SPEED));
+reducedMotion.addEventListener("change", () =>
+  setAnimationSpeed(SpotifyPlayer.IsPlaying ? 1 : PAUSED_SPEED)
+);
 
 // Something is about to block the main thread for a moment (a third-party frame loading
 // in Spotify's own renderer). A slow drift hides the dropped frames; full motion shows them.
@@ -976,5 +1077,7 @@ Global.Event.listen("playback:progress", async () => {
   }
 
   pruneAudioAnalysisCache(songUri);
-  setAnimationSpeed(animSpeedController.getSpeedMultiplier(SpotifyPlayer.GetPosition() / 1000, audioAnalysisData));
+  setAnimationSpeed(
+    animSpeedController.getSpeedMultiplier(SpotifyPlayer.GetPosition() / 1000, audioAnalysisData)
+  );
 });

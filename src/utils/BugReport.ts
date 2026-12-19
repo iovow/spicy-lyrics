@@ -16,6 +16,7 @@ import {
   $animationFpsCap,
   $animationFpsCapEnabled,
   $currentLyricsData,
+  $lyricsContainerExists,
   $showNpvDynamicBg,
   PersistedSettings,
 } from "./stores.ts";
@@ -31,7 +32,8 @@ import { $npvLyricsExpanded, $npvLyricsOpen, $romanization } from "./uiState.ts"
  */
 
 export const DISCORD_INVITE_URL = "https://discord.com/invite/uqgXU5wh8j";
-export const DISCORD_BUGS_URL = "https://discord.com/channels/1369992682214264993/1370023518313644193";
+export const DISCORD_BUGS_URL =
+  "https://discord.com/channels/1369992682214264993/1370023518313644193";
 
 // Discord's limit is 2,000 characters; the rest is headroom for the user's own text.
 const MAX_REPORT_LENGTH = 1900;
@@ -86,7 +88,7 @@ function lyricsOnScreen(): boolean {
   );
 }
 
-onAnimationFrame((timestamp) => {
+const sampleSmoothness = (timestamp: number) => {
   const second = Math.floor(timestamp / 1000);
   // The DOM checks run once a second, not every frame.
   if (second !== samplingCheckedFor) {
@@ -104,13 +106,31 @@ onAnimationFrame((timestamp) => {
     while (samples.length > 0 && second - samples[0].second >= SAMPLE_SECONDS) samples.shift();
   }
   current.gaps.push(gap);
-});
+};
+
+let stopSampling: (() => void) | null = null;
+const syncSmoothnessSampler = (exists: boolean) => {
+  if (exists) {
+    stopSampling ??= onAnimationFrame(sampleSmoothness);
+    return;
+  }
+  if (stopSampling) {
+    stopSampling();
+    stopSampling = null;
+  }
+  lastFrame = 0;
+  sampling = false;
+  samplingCheckedFor = -1;
+};
+$lyricsContainerExists.subscribe(syncSmoothnessSampler);
 
 function describeSmoothness(): string {
   const cap = $animationFpsCapEnabled.get() ? `cap ${$animationFpsCap.get()} fps` : "no cap";
   // Seconds from the last minute only, leaving out the one still filling up.
   const now = panelOpenedAt ?? Math.floor(performance.now() / 1000);
-  const full = samples.filter((s) => s.second < now && now - s.second <= SAMPLE_SECONDS && s.gaps.length > 0);
+  const full = samples.filter(
+    (s) => s.second < now && now - s.second <= SAMPLE_SECONDS && s.gaps.length > 0
+  );
   if (full.length < 3) return `no lyrics on screen in the last minute (${cap})`;
   const rates = full.map((s) => s.gaps.length).sort((a, b) => a - b);
   const median = rates[Math.floor(rates.length / 2)];
@@ -149,7 +169,11 @@ function describeSidebar(): string {
   parts.push($showNpvDynamicBg.get() ? "animated background" : "no animated background");
   if (document.querySelector("#SpicyLyricsPage.CardMode")) {
     parts.push(
-      !$npvLyricsOpen.get() ? "lyrics card folded" : $npvLyricsExpanded.get() ? "lyrics card expanded" : "lyrics card"
+      !$npvLyricsOpen.get()
+        ? "lyrics card folded"
+        : $npvLyricsExpanded.get()
+          ? "lyrics card expanded"
+          : "lyrics card"
     );
   }
   return parts.join(", ");
@@ -164,7 +188,8 @@ const LYRICS_TYPES: Record<string, string> = {
 function describeLyrics(uri: string | undefined): string | undefined {
   const raw = $currentLyricsData.get();
   if (!raw || !uri) return undefined;
-  if (raw.startsWith("NO_LYRICS:")) return raw.slice("NO_LYRICS:".length) === uri ? "none found" : undefined;
+  if (raw.startsWith("NO_LYRICS:"))
+    return raw.slice("NO_LYRICS:".length) === uri ? "none found" : undefined;
   try {
     const data = JSON.parse(raw);
     if (data?.uri !== uri) return "not loaded yet";
@@ -176,7 +201,11 @@ function describeLyrics(uri: string | undefined): string | undefined {
     if (typeof data.source_via === "string") parts.push(`via ${data.source_via}`);
     const answeredFrom = GetLyricsAnsweredFrom(uri);
     if (answeredFrom) {
-      parts.push(answeredFrom === "already loaded" ? "already loaded" : `loaded from ${answeredFrom === "API" ? "server" : answeredFrom}`);
+      parts.push(
+        answeredFrom === "already loaded"
+          ? "already loaded"
+          : `loaded from ${answeredFrom === "API" ? "server" : answeredFrom}`
+      );
     }
     // Kept in the UI state, not the settings blob, so the Settings row never shows it.
     if ($romanization.get()) parts.push("romanisation on");
@@ -231,7 +260,9 @@ export function ChangedExperiments(): string {
 function describeTheme(): string {
   const parts: string[] = [];
   const cliTheme = Spicetify.Config?.current_theme;
-  const marketplaceCss = document.body?.querySelector(":scope > .marketplaceUserCSS")?.textContent?.trim();
+  const marketplaceCss = document.body
+    ?.querySelector(":scope > .marketplaceUserCSS")
+    ?.textContent?.trim();
   if (marketplaceCss) {
     const header = marketplaceCss.match(/^\/\*+\s*([^\n*]{2,60})/)?.[1]?.trim();
     parts.push(header ? `Marketplace theme "${header}"` : "Marketplace theme");
@@ -241,7 +272,8 @@ function describeTheme(): string {
     parts.push("none");
   }
   if (Spicetify.Config?.color_scheme) parts.push(`scheme ${Spicetify.Config.color_scheme}`);
-  if (document.querySelector("style.marketplaceSnippets")?.textContent?.trim()) parts.push("snippets on");
+  if (document.querySelector("style.marketplaceSnippets")?.textContent?.trim())
+    parts.push("snippets on");
   const spicyThemes = describeSpicyThemes();
   if (spicyThemes) parts.push(spicyThemes);
   return parts.join(", ");
@@ -256,7 +288,8 @@ function describeSpicyThemes(): string | undefined {
     const state = (window as any).SpicyThemes?.getState?.();
     if (!state) return undefined;
     if (state.isEnabled === false) return "Spicy Themes off";
-    const preset = typeof state.activePresetName === "string" ? state.activePresetName.slice(0, 40) : undefined;
+    const preset =
+      typeof state.activePresetName === "string" ? state.activePresetName.slice(0, 40) : undefined;
     return `Spicy Themes: ${preset ?? "on"}${state.videoMode ? " (video)" : ""}`;
   } catch {
     return undefined;
@@ -267,12 +300,16 @@ function describeSpicyThemes(): string | undefined {
 function describePlayback(): string | undefined {
   const device = (Spicetify.Platform as any)?.ConnectAPI?.state?.activeDevice;
   if (!device) return undefined;
-  return device.isLocal ? "this computer" : `another device${device.type ? ` (${device.type})` : ""}`;
+  return device.isLocal
+    ? "this computer"
+    : `another device${device.type ? ` (${device.type})` : ""}`;
 }
 
 function describeExtensions(): string {
-  const names = [...(Spicetify.Config?.extensions ?? []), ...(Spicetify.Config?.custom_apps ?? [])]
-    .map((name) => String(name).replace(/(\.min)?\.m?js$/, ""));
+  const names = [
+    ...(Spicetify.Config?.extensions ?? []),
+    ...(Spicetify.Config?.custom_apps ?? []),
+  ].map((name) => String(name).replace(/(\.min)?\.m?js$/, ""));
   return names.length ? names.join(", ") : "none";
 }
 
@@ -280,7 +317,9 @@ function describeWindow(): string {
   // Spotify's own zoom (a percentage) shows up in devicePixelRatio alongside the display's scaling.
   const zoom =
     parseFloat(
-      getComputedStyle(document.querySelector(".Root") ?? document.documentElement).getPropertyValue("--zoom-level")
+      getComputedStyle(
+        document.querySelector(".Root") ?? document.documentElement
+      ).getPropertyValue("--zoom-level")
     ) / 100;
   const parts = [`${window.innerWidth}x${window.innerHeight}`];
   if (zoom > 0) {
@@ -315,7 +354,10 @@ function versionRow(latest: string | undefined): string | undefined {
   const build = App.isDev() ? "dev build" : undefined;
   // In order, so a build newer than the public one (a test build) isn't told to update.
   const behind = latest
-    ? Session.SpicyLyrics.IsBehind(Session.SpicyLyrics.GetCurrentVersion(), Session.SpicyLyrics.ParseVersion(latest))
+    ? Session.SpicyLyrics.IsBehind(
+        Session.SpicyLyrics.GetCurrentVersion(),
+        Session.SpicyLyrics.ParseVersion(latest)
+      )
       ? `update available: ${latest}`
       : "latest"
     : undefined;
@@ -328,11 +370,16 @@ export function BuildBugReport(options: BugReportOptions = {}): string {
   const { notice, latestVersion } = options;
   const uri = notice?.uri ?? SpotifyPlayer.GetUri();
   const failure = notice ? GetLastLyricsFailure(notice.uri) : null;
-  const artists = SpotifyPlayer.GetArtists()?.map((artist) => artist.name).join(", ");
+  const artists = SpotifyPlayer.GetArtists()
+    ?.map((artist) => artist.name)
+    .join(", ");
   const name = SpotifyPlayer.GetName();
 
   const rows: [string, string | undefined][] = [
-    ["Notice", notice ? `${notice.descriptor}${notice.status ? ` (${notice.status})` : ""}` : undefined],
+    [
+      "Notice",
+      notice ? `${notice.descriptor}${notice.status ? ` (${notice.status})` : ""}` : undefined,
+    ],
     ["Answered by", failure?.source],
     ["Error", failure?.detail && RedactForReport(failure.detail)],
     ["Spicy Lyrics", versionRow(latestVersion)],
@@ -356,7 +403,13 @@ export function BuildBugReport(options: BugReportOptions = {}): string {
     ["Online", navigator.onLine ? "yes" : "no"],
     ["Client check", DescribeClientCheck()],
     ["Service", IsBreakerOpen() ? `paused, retry in ${Math.ceil(RetryAfterMs() / 1000)}s` : "ok"],
-    ["Time", new Date().toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC")],
+    [
+      "Time",
+      new Date()
+        .toISOString()
+        .replace("T", " ")
+        .replace(/\.\d+Z$/, " UTC"),
+    ],
   ];
 
   const lines = rows
@@ -381,7 +434,9 @@ export function BuildBugReport(options: BugReportOptions = {}): string {
   for (let keep = errors.length - 1; report.length > MAX_REPORT_LENGTH && keep >= 0; keep--) {
     report = assemble(errors.slice(errors.length - keep));
   }
-  return report.length > MAX_REPORT_LENGTH ? `${report.slice(0, MAX_REPORT_LENGTH - 4)}\n\`\`\`` : report;
+  return report.length > MAX_REPORT_LENGTH
+    ? `${report.slice(0, MAX_REPORT_LENGTH - 4)}\n\`\`\``
+    : report;
 }
 
 /**

@@ -1,7 +1,11 @@
 // @ts-ignore pkg has no @types on npm
 import Spline from "cubic-spline";
 import { easeSinOut } from "d3-ease";
-import { $currentLyricsType, $rendererVisualStyle, isBloomRenderer } from "../../../../utils/stores.ts";
+import {
+  $currentLyricsType,
+  $rendererVisualStyle,
+  isBloomRenderer,
+} from "../../../../utils/stores.ts";
 import {
   EarlySungBefore,
   LyricsObject,
@@ -84,12 +88,8 @@ const SimpleYOffsetRange = [
 ];
 
 const ScaleSpline = GetSpline(ScaleRange);
-let LetterScaleSpline = GetSpline(
-  isBloomRenderer() ? SimpleLetterScaleRange : LetterScaleRange
-);
-let YOffsetSpline = GetSpline(
-  isBloomRenderer() ? SimpleYOffsetRange : YOffsetRange
-);
+let LetterScaleSpline = GetSpline(isBloomRenderer() ? SimpleLetterScaleRange : LetterScaleRange);
+let YOffsetSpline = GetSpline(isBloomRenderer() ? SimpleYOffsetRange : YOffsetRange);
 
 const LetterYOffsetRange = [
   { Time: 0, Value: 1 / 100 },
@@ -97,13 +97,11 @@ const LetterYOffsetRange = [
   { Time: 1, Value: 0 },
 ];
 
-
 const SimpleLetterYOffsetRange = [
   { Time: 0, Value: 1 / 100 },
   { Time: 0.9, Value: -(1 / 62) },
   { Time: 1, Value: 0 },
 ];
-
 
 let LetterYOffsetSpline = GetSpline(
   isBloomRenderer() ? SimpleLetterYOffsetRange : LetterYOffsetRange
@@ -251,7 +249,7 @@ $rendererVisualStyle.subscribe((style) => {
   const simpleLyricsMode = style === "bloom";
   YOffsetSpline = GetSpline(simpleLyricsMode ? SimpleYOffsetRange : YOffsetRange);
   DotOpacitySpline = GetSpline(getDotOpacityRange(simpleLyricsMode));
-  LetterYOffsetSpline = GetSpline(simpleLyricsMode? SimpleLetterYOffsetRange : LetterYOffsetRange);
+  LetterYOffsetSpline = GetSpline(simpleLyricsMode ? SimpleLetterYOffsetRange : LetterYOffsetRange);
   LetterScaleSpline = GetSpline(simpleLyricsMode ? SimpleLetterScaleRange : LetterScaleRange);
 });
 
@@ -516,7 +514,8 @@ type SweepSpan = {
 
 function getSweepReach(word: SyllableLead, rowEnd: boolean): number {
   const R = RefreshedSweep.Reach;
-  const letters = word.WordLetters ?? word.Letters?.length ?? (word.HTMLElement.textContent ?? "").trim().length;
+  const letters =
+    word.WordLetters ?? word.Letters?.length ?? (word.HTMLElement.textContent ?? "").trim().length;
   if (word.LetterGroup) return letters <= 2 ? R.ShortSplit : R.Split;
   if (rowEnd) return R.RowEnd;
   return letters <= 2 ? R.Short : R.Word;
@@ -542,6 +541,12 @@ function resetLineSweeps(lines: unknown[]): void {
   if (lines === _sweptLines) return;
   _sweptLines = lines;
   _sweepResize?.disconnect();
+}
+
+export function disconnectSweepObserver(): void {
+  _sweepResize?.disconnect();
+  _sweepResize = null;
+  _sweptLines = null;
 }
 
 // Measured once a line is being sung, and again when its size changes, since
@@ -709,7 +714,11 @@ function getSweepGradientPosition(edge: number, x: number, width: number, fade: 
   return Clamp(100 - 150 * rest, -50, 100);
 }
 
-function getSweepLetterPosition(sweep: LineSweep, wordIndex: number, letterIndex: number): number | null {
+function getSweepLetterPosition(
+  sweep: LineSweep,
+  wordIndex: number,
+  letterIndex: number
+): number | null {
   const span = sweep.Spans[wordIndex];
   if (!span?.LetterX || !span.LetterW || letterIndex >= span.LetterX.length) return null;
   return getSweepGradientPosition(
@@ -750,14 +759,23 @@ function stepRefreshedLetter(
   const tx = x.toFixed(4);
   const ty = y.toFixed(4);
   const still = (x === 0 && y === 0) || (!moving && Number(tx) === 0 && Number(ty) === 0);
-  setStyleIfChanged(letter.HTMLElement, "transform", still ? "none" : `translate3d(${tx}em, ${ty}em, 0)`);
+  setStyleIfChanged(
+    letter.HTMLElement,
+    "transform",
+    still ? "none" : `translate3d(${tx}em, ${ty}em, 0)`
+  );
   setStyleIfChanged(letter.HTMLElement, "scale", `${scale}`, moving ? 0.0005 : 0);
   setStyleIfChanged(
     letter.HTMLElement,
     "--text-shadow-blur-radius",
     `calc(${E.BlurEm}em + ${E.BlurPx}px)`
   );
-  setStyleIfChanged(letter.HTMLElement, "--text-shadow-opacity", `${glow * 100}%`, moving ? 0.5 : 0);
+  setStyleIfChanged(
+    letter.HTMLElement,
+    "--text-shadow-opacity",
+    `${glow * 100}%`,
+    moving ? 0.5 : 0
+  );
   return moving;
 }
 
@@ -785,7 +803,8 @@ const PARK_OFFSET = 0.0005;
 function parkSettledLine(lineEl: HTMLElement): void {
   for (const el of lineEl.querySelectorAll<HTMLElement>(".word, .letterGroup")) {
     const offset = _styleCache.get(el)?.get("transform");
-    if (typeof offset !== "number" || Math.abs(offset) > PARK_OFFSET || !el.style.transform) continue;
+    if (typeof offset !== "number" || Math.abs(offset) > PARK_OFFSET || !el.style.transform)
+      continue;
     queueStyle(el, "transform", "");
   }
 }
@@ -861,7 +880,11 @@ function setClass(el: HTMLElement, cls: string, on: boolean): boolean {
 // Spicy Lyric Translator puts its rows right after the line they translate and
 // hides the row of every sung line. A line followed by one isn't flagged, so it
 // stays hidden along with its translation rather than showing without it.
-const TRANSLATION_ROW_CLASSES = ["slt-interleaved-translation", "slt-replace-line", "slt-romanization-line"];
+const TRANSLATION_ROW_CLASSES = [
+  "slt-interleaved-translation",
+  "slt-replace-line",
+  "slt-romanization-line",
+];
 const hasTranslationRow = (line: HTMLElement): boolean => {
   const next = line.nextElementSibling;
   return !!next && TRANSLATION_ROW_CLASSES.some((cls) => next.classList.contains(cls));
@@ -1017,7 +1040,13 @@ function animateRefreshedDot(
   const opacity = (D.Dim + (D.Lit - D.Dim) * fill) * enter;
   setStyleIfChanged(el, "opacity", `${opacity}`, 0.001);
   setStyleIfChanged(el, "scale", "1", 0.001);
-  setStyleIfChanged(el, "transform", "translate3d(0, calc(var(--DefaultLyricsSize) * 0), 0)", 0.0001, 0);
+  setStyleIfChanged(
+    el,
+    "transform",
+    "translate3d(0, calc(var(--DefaultLyricsSize) * 0), 0)",
+    0.0001,
+    0
+  );
   setStyleIfChanged(el, "--text-shadow-opacity", "0%", 1);
 
   // The group, once per line. On `transform`, since the collapse animates the
@@ -1079,11 +1108,7 @@ const createWordSprings = () => {
         SetGoal: () => {},
       }, */
       // Refreshed: critically damped, so the word comes up and stops with no overshoot.
-      YOffset: new Spring(
-        YOffsetSpline.at(0),
-        YOffsetFrequency,
-        1
-      ),
+      YOffset: new Spring(YOffsetSpline.at(0), YOffsetFrequency, 1),
       Glow: {
         Step: () => {},
         SetGoal: () => {},
@@ -1307,8 +1332,7 @@ let lastAnimateFrameTime = 0;
 
 export function Animate(position: number): void {
   const ProcessedPosition = position + timeOffset - (isBloomRenderer() ? 33.5 : 0);
-  const refreshedSimple =
-    isBloomRenderer();
+  const refreshedSimple = isBloomRenderer();
   // Spline point split letters wait at before they're sung: shrunk and low
   // normally, plain text under the refreshed wave (which starts from rest).
   const letterRest = refreshedSimple ? 1 : 0;
@@ -1464,12 +1488,14 @@ export function Animate(position: number): void {
         // Kept while the line is Active only: the one measured above for a
         // line turning Active this frame stays.
         // A line turning Sung keeps it while it settles: the fill runs on there.
-        if (line.AnimatedState === "Active" && lineState !== "Sung") dropLineSweep(line.HTMLElement);
+        if (line.AnimatedState === "Active" && lineState !== "Sung")
+          dropLineSweep(line.HTMLElement);
         if (line.Settling && lineState !== "Sung") dropLineSweep(line.HTMLElement);
         line.Settling = lineState === "Sung";
         setClass(line.HTMLElement, "Settling", line.Settling);
         // Only a line seen turning Sung; one that was already past keeps its own end.
-        line.SungAt = lineState === "Sung" && line.AnimatedState === "Active" ? ProcessedPosition : undefined;
+        line.SungAt =
+          lineState === "Sung" && line.AnimatedState === "Active" ? ProcessedPosition : undefined;
         line.AnimatedState = lineState;
       }
 
@@ -1610,7 +1636,11 @@ export function Animate(position: number): void {
             );
             if (!isLetterGroup) {
               if (isBloomRenderer()) {
-                setStyleIfChanged(word.HTMLElement, "--SLM_GradientPosition", `${targetGradientPos}%`);
+                setStyleIfChanged(
+                  word.HTMLElement,
+                  "--SLM_GradientPosition",
+                  `${targetGradientPos}%`
+                );
               } else {
                 setStyleIfChanged(word.HTMLElement, "--gradient-position", `${targetGradientPos}%`);
               }
@@ -1732,12 +1762,7 @@ export function Animate(position: number): void {
               `${4 + 6 * currentGlow}px`,
               0.5
             ); // Match inspiration
-            setStyleIfChanged(
-              word.HTMLElement,
-              "--text-shadow-opacity",
-              `${currentGlow * 90}%`,
-              1
-            ); // Match inspiration
+            setStyleIfChanged(word.HTMLElement, "--text-shadow-opacity", `${currentGlow * 90}%`, 1); // Match inspiration
           }
 
           if (isLetterGroup && word.Letters) {
@@ -1745,9 +1770,7 @@ export function Animate(position: number): void {
               const waveStrength = refreshedSimple
                 ? getRefreshedWaveStrength(word.EndTime - word.StartTime)
                 : null;
-              const waveFlame = waveStrength
-                ? getWordFlame(word, ProcessedPosition)
-                : null;
+              const waveFlame = waveStrength ? getWordFlame(word, ProcessedPosition) : null;
               for (let k = 0; k < word.Letters.length; k++) {
                 const letter = word.Letters[k];
 
@@ -1803,14 +1826,20 @@ export function Animate(position: number): void {
                   // Spring: each letter follows its own timing, so the letters around the active one
                   // don't rise and fall with it. Its glow runs from its start to the word's end, so it
                   // fades out slowly behind the singing instead of dropping when the next letter starts.
-                  const ownProgress = getProgressPercentage(ProcessedPosition, letter.StartTime, letter.EndTime);
+                  const ownProgress = getProgressPercentage(
+                    ProcessedPosition,
+                    letter.StartTime,
+                    letter.EndTime
+                  );
                   targetScale = LetterScaleSpline.at(ownProgress);
                   targetYOffset = LetterYOffsetSpline.at(ownProgress);
                   // The glow curve bulges to ~1.4 between its two peaks, which over this longer span would
                   // hold the glow at full strength; capped at 1.
                   targetGlow = Math.min(
                     1,
-                    GlowSpline.at(getProgressPercentage(ProcessedPosition, letter.StartTime, word.EndTime))
+                    GlowSpline.at(
+                      getProgressPercentage(ProcessedPosition, letter.StartTime, word.EndTime)
+                    )
                   );
                 } else if (activeLetterIndex !== -1) {
                   // Apply proximity-based animation if an active letter is found
@@ -1821,7 +1850,7 @@ export function Animate(position: number): void {
 
                   const config = SimpleLyricsMode_LetterEffectsStrengthConfig;
                   const baseScale =
-                  LetterScaleSpline.at(percentageCount) *
+                    LetterScaleSpline.at(percentageCount) *
                     (isBloomRenderer()
                       ? word.TotalTime > config.LongerThan
                         ? config.Longer.Scale
@@ -1855,7 +1884,7 @@ export function Animate(position: number): void {
                   // Make the falloff much steeper for a bolder active letter scaling
                   const falloff = Math.max(0, 1 / (1 + Math.pow(distance, 2.8)));
                   const glowFalloff = Math.max(0, 1 / (1 + distance * 0.9));
-          
+
                   // Apply the proximity-based animation values
                   targetScale = restingScale + (baseScale - restingScale) * falloff;
                   targetYOffset = restingYOffset + (baseYOffset - restingYOffset) * falloff;
@@ -1906,9 +1935,17 @@ export function Animate(position: number): void {
 
                 // Apply the calculated gradient
                 if (isBloomRenderer()) {
-                  setStyleIfChanged(letter.HTMLElement, "--SLM_GradientPosition", `${targetGradient}%`);
+                  setStyleIfChanged(
+                    letter.HTMLElement,
+                    "--SLM_GradientPosition",
+                    `${targetGradient}%`
+                  );
                 } else {
-                  setStyleIfChanged(letter.HTMLElement, "--gradient-position", `${targetGradient}%`);
+                  setStyleIfChanged(
+                    letter.HTMLElement,
+                    "--gradient-position",
+                    `${targetGradient}%`
+                  );
                 }
                 if (waveStrength) {
                   setLetterLit(letter, targetGradient);
@@ -1955,9 +1992,7 @@ export function Animate(position: number): void {
               const restStrength = refreshedSimple
                 ? getRefreshedWaveStrength(word.EndTime - word.StartTime)
                 : null;
-              const restFlame = restStrength
-                ? getWordFlame(word, ProcessedPosition)
-                : null;
+              const restFlame = restStrength ? getWordFlame(word, ProcessedPosition) : null;
               for (let k = 0; k < word.Letters.length; k++) {
                 const letter = word.Letters[k];
 
@@ -2017,9 +2052,7 @@ export function Animate(position: number): void {
               const sungStrength = refreshedSimple
                 ? getRefreshedWaveStrength(word.EndTime - word.StartTime)
                 : null;
-              const sungFlame = sungStrength
-                ? getWordFlame(word, ProcessedPosition)
-                : null;
+              const sungFlame = sungStrength ? getWordFlame(word, ProcessedPosition) : null;
               for (let k = 0; k < word.Letters.length; k++) {
                 const letter = word.Letters[k];
 
@@ -2200,11 +2233,13 @@ export function Animate(position: number): void {
           // The fill runs on past the end of the line: a split word at the end
           // of a row is only partly lit when it ends, and the rush to the end of
           // the row finishes it. Only a sweep kept from the line's Active frames.
-          const sweep = refreshedSimple && line.Settling ? (_lineSweeps.get(line.HTMLElement) ?? null) : null;
+          const sweep =
+            refreshedSimple && line.Settling ? (_lineSweeps.get(line.HTMLElement) ?? null) : null;
           if (sweep) {
             updateLineSweep(sweep, words, ProcessedPosition);
             let lastEnd = -Infinity;
-            for (const word of words) if (!word.Dot && word.EndTime > lastEnd) lastEnd = word.EndTime;
+            for (const word of words)
+              if (!word.Dot && word.EndTime > lastEnd) lastEnd = word.EndTime;
             if (ProcessedPosition < lastEnd + RefreshedSweep.RushMs) settled = false;
           }
           for (let i = 0; i < words.length; i++) {
@@ -2216,8 +2251,14 @@ export function Animate(position: number): void {
                 if (word.LetterGroup) {
                   word.AnimatorStore.YOffset.SetGoal(0, true);
                 } else {
-                  floatCap = Math.min(floatCap, getRefreshedFloat(word.StartTime, ProcessedPosition));
-                  word.AnimatorStore.YOffset.SetGoal(refreshedLiftOffset(floatCap * liftLeft), true);
+                  floatCap = Math.min(
+                    floatCap,
+                    getRefreshedFloat(word.StartTime, ProcessedPosition)
+                  );
+                  word.AnimatorStore.YOffset.SetGoal(
+                    refreshedLiftOffset(floatCap * liftLeft),
+                    true
+                  );
                 }
               } else {
                 word.AnimatorStore.YOffset.SetGoal(YOffsetSpline.at(1));
@@ -2420,9 +2461,7 @@ export function Animate(position: number): void {
               const sungStrength = refreshedSimple
                 ? getRefreshedWaveStrength(word.EndTime - word.StartTime)
                 : null;
-              const sungFlame = sungStrength
-                ? getWordFlame(word, ProcessedPosition)
-                : null;
+              const sungFlame = sungStrength ? getWordFlame(word, ProcessedPosition) : null;
               for (let k = 0; k < word.Letters.length; k++) {
                 const letter = word.Letters[k];
 
@@ -2632,12 +2671,7 @@ export function Animate(position: number): void {
               `${4 + 6 * currentGlow}px`,
               0.5
             );
-            setStyleIfChanged(
-              dot.HTMLElement,
-              "--text-shadow-opacity",
-              `${currentGlow * 90}%`,
-              1
-            );
+            setStyleIfChanged(dot.HTMLElement, "--text-shadow-opacity", `${currentGlow * 90}%`, 1);
           }
         } else {
           // Existing Line animation (non-dot) -> Refactored to use Spring
@@ -2673,12 +2707,7 @@ export function Animate(position: number): void {
               `${4 + 8 * currentGlow}px`,
               0.5
             );
-            setStyleIfChanged(
-              line.HTMLElement,
-              "--text-shadow-opacity",
-              `${currentGlow * 50}%`,
-              1
-            );
+            setStyleIfChanged(line.HTMLElement, "--text-shadow-opacity", `${currentGlow * 50}%`, 1);
           }
         }
         /* if (Credits?.classList.contains("Active")) {

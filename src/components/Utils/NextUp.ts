@@ -36,10 +36,37 @@ let body: Body | null = null;
 let shownUri: string | null = null;
 let ticker: ReturnType<typeof setInterval> | null = null;
 let hiddenAt = 0;
-// The top edge the lyrics last made room for, so a move (pinned credits, a resize) lifts them again.
+// The top edge the lyrics last made room for, invalidated on resize/layout changes instead of polled.
 let liftedTop: number | null = null;
+let liftedTopDirty = false;
+let nextUpResizeObserver: ResizeObserver | null = null;
+let observedNextUpBox: HTMLElement | null = null;
+let observedNextUpRoot: HTMLElement | null = null;
 // A track forced in from the console (SpicyLyrics.testing.nextUp), shown regardless of time left.
 let forced: NextTrack | null = null;
+
+function disconnectNextUpObserver() {
+  nextUpResizeObserver?.disconnect();
+  nextUpResizeObserver = null;
+  observedNextUpBox = null;
+  observedNextUpRoot = null;
+}
+
+function ensureNextUpObserver(box: HTMLElement, el: HTMLElement) {
+  if (nextUpResizeObserver && observedNextUpBox === box && observedNextUpRoot === el) return;
+  disconnectNextUpObserver();
+  nextUpResizeObserver = new ResizeObserver(() => {
+    if (root?.classList.contains("Shown")) liftedTopDirty = true;
+  });
+  nextUpResizeObserver.observe(box);
+  nextUpResizeObserver.observe(el);
+  observedNextUpBox = box;
+  observedNextUpRoot = el;
+}
+
+window.addEventListener("resize", () => {
+  if (root?.classList.contains("Shown")) liftedTopDirty = true;
+});
 
 function imageUrl(uri: string | undefined): string | null {
   if (!uri) return null;
@@ -158,6 +185,7 @@ function syncCreditsOffset(box: HTMLElement) {
   if (root.style.getPropertyValue("--NextUpCredits") === value) return;
   if (value) root.style.setProperty("--NextUpCredits", value);
   else root.style.removeProperty("--NextUpCredits");
+  if (root.classList.contains("Shown")) liftedTopDirty = true;
 }
 
 /**
@@ -171,11 +199,13 @@ function liftLyrics(box: HTMLElement, lift: boolean) {
   if (!lift || !root) {
     container.classList.remove("NextUpRoom");
     liftedTop = null;
+    liftedTopDirty = false;
     return;
   }
   const contentBottom = content.getBoundingClientRect().bottom;
   const top = root.getBoundingClientRect().top;
   liftedTop = top;
+  liftedTopDirty = false;
   // Where the fade reaches transparent without the lift, measured from the bottom of the lyrics
   // (main.css; PinnedCredits.css moves it above the pinned rows).
   const fadeEnd = container.classList.contains("HasPinnedCredits")
@@ -211,6 +241,9 @@ function hide() {
 function unmount() {
   if (ticker) clearInterval(ticker);
   ticker = null;
+  disconnectNextUpObserver();
+  liftedTop = null;
+  liftedTopDirty = false;
   const box = PageContainer?.querySelector<HTMLElement>(".ContentBox");
   if (box) liftLyrics(box, false);
   if (body) dropBody(body, false);
@@ -221,6 +254,7 @@ function unmount() {
 }
 
 function tick() {
+  if (document.hidden) return;
   const box = host();
   if (!box || !isExperimentEnabled("nextUpCard")) {
     unmount();
@@ -237,10 +271,14 @@ function tick() {
     // Steps past the Lyrics / Queue switch while it shows (ViewSwitchClearance.ts, NextUp.css).
     ClaimSwitchClearance(root);
     box.append(root);
+    liftedTop = null;
+    liftedTopDirty = false;
   }
+  ensureNextUpObserver(box, root);
   syncCreditsOffset(box);
-  // Moved while it shows (pinned credits, a resize, a layout change): the lyrics make room again.
-  if (root.classList.contains("Shown") && liftedTop !== null) {
+  // Only re-measure when resize/layout/credits invalidated the cached top edge.
+  if (root.classList.contains("Shown") && liftedTop !== null && liftedTopDirty) {
+    liftedTopDirty = false;
     if (Math.abs(root.getBoundingClientRect().top - liftedTop) > 1) liftLyrics(box, true);
   }
 
@@ -293,6 +331,9 @@ export function ForceNextUp(track?: Partial<NextTrack> | null) {
 Global.Event.listen("fullscreen:open", () => setTimeout(sync, 0));
 Global.Event.listen("fullscreen:exit", unmount);
 Global.Event.listen("page:destroy", unmount);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && ticker !== null) tick();
+});
 onSongChangeImmediate(() => {
   // The next track is now playing, so it leaves at once rather than on the next tick.
   hide();

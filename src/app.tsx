@@ -19,8 +19,8 @@ import "./css/Loaders/ClientCheck.css";
 import "./css/font-pack/font-pack.css";
 
 import ApplyDynamicBackground, {
+  deleteKawarp,
   getBackgroundStyle,
-  KawarpMap,
   PAGE_BACKGROUND_KEY,
   PrefetchArtistImage,
 } from "./components/DynamicBG/dynamicBackground.ts";
@@ -58,7 +58,10 @@ import fetchLyrics from "./utils/Lyrics/fetchLyrics.ts";
 import ApplyLyrics from "./utils/Lyrics/Global/Applyer.ts";
 import { ScrollingIntervalTime } from "./utils/Lyrics/lyrics.ts";
 import { ScrollToActiveLine } from "./utils/Scrolling/ScrollToActiveLine.ts";
-import { ScrollSimplebar } from "./utils/Scrolling/Simplebar/ScrollSimplebar.ts";
+import {
+  onScrollSimplebarChange,
+  ScrollSimplebar,
+} from "./utils/Scrolling/Simplebar/ScrollSimplebar.ts";
 import { $fromVersion, $lastFetchedUri, $previousVersion } from "./utils/uiState.ts";
 import { CheckForUpdates } from "./utils/version/CheckForUpdates.tsx";
 import { needsMigration, showMigrationModal } from "./utils/migration/DataMigration.tsx";
@@ -486,6 +489,82 @@ async function main() {
     let cancelNpvSync: PostPaintCancel | null = null;
     let npvHasContentSidebar: Element | null = null;
     let npvPanelAside: Element | null = null;
+    let npvCoverMutationObserver: MutationObserver | null = null;
+    let cachedNpvCoverScope: Element | null = null;
+    let cachedNpvCoverTrackUri: string | null = null;
+    let cachedEnhancements: Element[] = [];
+    let cachedEnhancementParents: (Element | null)[] = [];
+    let cachedLegacyEnhs: Element[] = [];
+    let cachedLegacyEnhParents: (Element | null)[] = [];
+    let npvCoverDirty = true;
+
+    const resetNpvCoverCache = () => {
+      npvCoverMutationObserver?.disconnect();
+      npvCoverMutationObserver = null;
+      cachedNpvCoverScope = null;
+      cachedNpvCoverTrackUri = null;
+      cachedEnhancements = [];
+      cachedEnhancementParents = [];
+      cachedLegacyEnhs = [];
+      cachedLegacyEnhParents = [];
+      npvCoverDirty = true;
+    };
+
+    const arraysMatch = (
+      a: Element[],
+      parents: (Element | null)[],
+      b: NodeListOf<Element>
+    ): boolean => {
+      if (a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i] || parents[i] !== b[i].parentElement) return false;
+      }
+      return true;
+    };
+
+    const addAncestorsWithin = (
+      root: Element,
+      selector: string,
+      includeRoot: boolean,
+      out: Set<Element>
+    ) => {
+      const nodes = root.querySelectorAll(selector);
+      for (let i = 0; i < nodes.length; i++) {
+        let cur: Element | null = nodes[i].parentElement;
+        while (cur && (cur !== root || includeRoot)) {
+          out.add(cur);
+          if (cur === root) break;
+          cur = cur.parentElement;
+        }
+      }
+    };
+
+    const markLegacyCanvasAncestors = (root: Element, includeRoot: boolean, out: Set<Element>) => {
+      const shouldSkip = (el: Element) =>
+        el.classList.contains("main-nowPlayingView-coverArtVisualEnhancement") ||
+        el.matches(".main-image-image.cover-art-image");
+
+      const addChain = (mediaNodes: NodeListOf<Element>, requireCanvasAncestor: boolean) => {
+        for (let i = 0; i < mediaNodes.length; i++) {
+          let cur: Element | null = mediaNodes[i].parentElement;
+          while (cur && (cur !== root || includeRoot)) {
+            if (
+              !shouldSkip(cur) &&
+              (!requireCanvasAncestor ||
+                Boolean(cur.closest(".main-nowPlayingView-canvasVisualEnhancement")))
+            ) {
+              out.add(cur);
+            }
+            if (cur === root) break;
+            cur = cur.parentElement;
+          }
+        }
+      };
+
+      addChain(root.querySelectorAll("video"), false);
+      addChain(root.querySelectorAll(".main-nowPlayingView-canvasVisualEnhancement img"), false);
+      addChain(root.querySelectorAll("img"), true);
+    };
 
     const getNowPlayingBarElement = GetNPVElement;
 
@@ -567,16 +646,39 @@ async function main() {
     // Tags NPV cover/canvas ancestors so CSS avoids broad :has() selectors that
     // forced Blink to re-check unrelated DOM churn across the whole client.
     const syncNPVCoverAndCanvasFlags = (scope: Element) => {
+      const trackUri = SpotifyPlayer.GetUri() ?? null;
+      const enhancements = scope.querySelectorAll('[data-testid="track-visual-enhancement"]');
+      const legacyEnhs = scope.querySelectorAll(".main-nowPlayingView-coverArtVisualEnhancement");
+
+      if (
+        !npvCoverDirty &&
+        scope === cachedNpvCoverScope &&
+        trackUri === cachedNpvCoverTrackUri &&
+        arraysMatch(cachedEnhancements, cachedEnhancementParents, enhancements) &&
+        arraysMatch(cachedLegacyEnhs, cachedLegacyEnhParents, legacyEnhs)
+      ) {
+        return;
+      }
+
+      npvCoverDirty = false;
+      cachedNpvCoverScope = scope;
+      cachedNpvCoverTrackUri = trackUri;
+      cachedEnhancements = Array.from(enhancements);
+      cachedEnhancementParents = cachedEnhancements.map((el) => el.parentElement);
+      cachedLegacyEnhs = Array.from(legacyEnhs);
+      cachedLegacyEnhParents = cachedLegacyEnhs.map((el) => el.parentElement);
+
       const coverParents = new Set<Element>();
       const coverCanvasParents = new Set<Element>();
       const overlayOffTargets = new Set<Element>();
+      const containersToObserve = new Set<Element>();
 
-      const enhancements = scope.querySelectorAll('[data-testid="track-visual-enhancement"]');
       for (let eIdx = 0; eIdx < enhancements.length; eIdx++) {
         const enhancement = enhancements[eIdx];
         const parent = enhancement.parentElement;
         if (!parent) continue;
         coverParents.add(parent);
+        containersToObserve.add(parent);
         const hasVideo = Boolean(parent.querySelector("video"));
         const canvasSibling = enhancement.nextElementSibling;
         const hasCanvasImg = Boolean(canvasSibling?.querySelector("img"));
@@ -585,51 +687,40 @@ async function main() {
         }
         let sib = enhancement.nextElementSibling;
         while (sib) {
-          if (sib.querySelector("video, img")) {
-            overlayOffTargets.add(sib);
-            const inner = sib.querySelectorAll("*");
-            for (let i = 0; i < inner.length; i++) {
-              if (inner[i].querySelector("video, img")) overlayOffTargets.add(inner[i]);
-            }
-          }
+          addAncestorsWithin(sib, "video, img", true, overlayOffTargets);
           sib = sib.nextElementSibling;
         }
-        if (enhancement.querySelector("video")) {
-          const inner = enhancement.querySelectorAll("*");
-          for (let i = 0; i < inner.length; i++) {
-            if (inner[i].querySelector("video")) overlayOffTargets.add(inner[i]);
-          }
+        addAncestorsWithin(enhancement, "video", false, overlayOffTargets);
+      }
+
+      for (let eIdx = 0; eIdx < legacyEnhs.length; eIdx++) {
+        const legacyEnh = legacyEnhs[eIdx];
+        if (legacyEnh.parentElement) containersToObserve.add(legacyEnh.parentElement);
+        markLegacyCanvasAncestors(legacyEnh, false, overlayOffTargets);
+        let sib = legacyEnh.nextElementSibling;
+        while (sib) {
+          markLegacyCanvasAncestors(sib, true, overlayOffTargets);
+          sib = sib.nextElementSibling;
         }
       }
 
-      const legacyEnhs = scope.querySelectorAll(".main-nowPlayingView-coverArtVisualEnhancement");
-      for (let eIdx = 0; eIdx < legacyEnhs.length; eIdx++) {
-        const legacyEnh = legacyEnhs[eIdx];
-        const markIfCanvas = (el: Element) => {
-          if (el.classList.contains("main-nowPlayingView-coverArtVisualEnhancement")) return;
-          if (el.matches(".main-image-image.cover-art-image")) return;
-          const isCanvasNode =
-            el.classList.contains("main-nowPlayingView-canvasVisualEnhancement") &&
-            Boolean(el.querySelector("img"));
-          const insideCanvasWithImg =
-            Boolean(el.closest(".main-nowPlayingView-canvasVisualEnhancement")) &&
-            Boolean(el.querySelector("img"));
-          if (
-            isCanvasNode ||
-            insideCanvasWithImg ||
-            el.querySelector("video, .main-nowPlayingView-canvasVisualEnhancement img")
-          ) {
-            overlayOffTargets.add(el);
+      // Watch cover containers directly so late-mounting Canvas <video> elements
+      // invalidate the cache even when the enhancement wrapper itself stays unchanged.
+      npvCoverMutationObserver?.disconnect();
+      if (containersToObserve.size > 0) {
+        npvCoverMutationObserver ??= new MutationObserver(() => {
+          npvCoverDirty = true;
+          if (!sidebarCoveredByPage() && !document.hidden) {
+            scheduleNpvPostPaintSync();
           }
-        };
-        const inside = legacyEnh.querySelectorAll("*");
-        for (let i = 0; i < inside.length; i++) markIfCanvas(inside[i]);
-        let sib = legacyEnh.nextElementSibling;
-        while (sib) {
-          markIfCanvas(sib);
-          const nested = sib.querySelectorAll("*");
-          for (let i = 0; i < nested.length; i++) markIfCanvas(nested[i]);
-          sib = sib.nextElementSibling;
+        });
+        for (const container of containersToObserve) {
+          npvCoverMutationObserver.observe(container, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ["src", "class"],
+          });
         }
       }
 
@@ -718,6 +809,7 @@ async function main() {
       if (nowPlayingBarObserver && sidebar === nowPlayingBarObservedRoot) return;
       nowPlayingBarObserver?.disconnect();
       nowPlayingBarObservedRoot?.removeEventListener("scroll", markNPVScrolled, true);
+      resetNpvCoverCache();
       nowPlayingBarObservedRoot = sidebar;
       // Scroll doesn't bubble; capturing on the sidebar survives Spotify swapping the panel.
       sidebar.addEventListener("scroll", markNPVScrolled, { capture: true, passive: true });
@@ -753,6 +845,19 @@ async function main() {
         });
 
         if (!shouldReapply) return;
+        // Invalidate cover flags if a class change hits an ancestor above a cached enhancement.
+        if (cachedLegacyEnhs.length > 0 && !npvCoverDirty) {
+          for (let i = 0; i < mutations.length; i++) {
+            const mutation = mutations[i];
+            if (mutation.type !== "attributes" || mutation.attributeName !== "class") continue;
+            const target = mutation.target;
+            const el = target instanceof Element ? target : target.parentElement;
+            if (el && cachedLegacyEnhs.some((enh) => el.contains(enh))) {
+              npvCoverDirty = true;
+              break;
+            }
+          }
+        }
         scheduleNpvPostPaintSync();
         scheduleNowPlayingBarDynamicBackgroundApply();
       });
@@ -785,11 +890,7 @@ async function main() {
     const CleanupNowBarDynamicBgLets = () => {
       const nowPlayingBar = getNowPlayingBarElement() ?? lastNowPlayingBarElement;
 
-      const kawarpInstance = KawarpMap.get("npvbg");
-      if (kawarpInstance) {
-        kawarpInstance.dispose();
-        KawarpMap.delete("npvbg");
-      }
+      deleteKawarp("npvbg");
       nowPlayingBar?.querySelector<HTMLElement>(".spicy-dynamic-bg")?.remove();
       // Guarded: even a no-op classList write queues a `class` record, which the
       // NPV observer turns into another apply — and another cleanup — every 50 ms.
@@ -898,11 +999,15 @@ async function main() {
       });
     };
 
+    let syncCoverArtNow: (() => void) | null = null;
+    let syncPositionNow: (() => void) | null = null;
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) return;
       syncThemeCompatClasses();
       scheduleNpvPostPaintSync();
       scheduleNowPlayingBarDynamicBackgroundApply();
+      syncCoverArtNow?.();
+      syncPositionNow?.();
     });
     Global.Event.listen("page:open", syncThemeCompatClasses);
     Global.Event.listen("fullscreen:open", syncThemeCompatClasses);
@@ -976,6 +1081,7 @@ async function main() {
     scheduleNowPlayingBarDynamicBackgroundApply();
 
     Global.Event.listen("fullscreen:open", () => {
+      if (sidebarCoveredByPage()) resetNpvCoverCache();
       CleanupNowBarDynamicBgLets();
     });
 
@@ -988,6 +1094,7 @@ async function main() {
     let lastBackgroundCover = "";
     onSongChangeImmediate(() => {
       songChangeSeen = true;
+      npvCoverDirty = true;
       lastBackgroundCover = SpotifyPlayer.GetCover("large") ?? "";
     });
     async function onSongChange(event: any) {
@@ -1043,16 +1150,21 @@ async function main() {
     // an apply for the cover already shown returns at once.
     {
       lastBackgroundCover = SpotifyPlayer.GetCover("large") ?? "";
-      new IntervalManager(0.5, () => {
+      const syncCoverArt = () => {
+        const needNpv = !document.hidden && $showNpvDynamicBg.get() && !sidebarCoveredByPage();
+        const contentBox = PageContainer?.querySelector<HTMLElement>(".ContentBox");
+        const needPage = Boolean(contentBox && !contentBox.ownerDocument.hidden);
+        if (!needNpv && !needPage) return;
         const cover = SpotifyPlayer.GetCover("large") ?? "";
         if (cover === lastBackgroundCover) return;
         lastBackgroundCover = cover;
-        void scheduleNowPlayingBarDynamicBackgroundApply();
-        const contentBox = PageContainer?.querySelector<HTMLElement>(".ContentBox");
-        if (!contentBox) return;
+        if (needNpv) void scheduleNowPlayingBarDynamicBackgroundApply();
+        if (!needPage || !contentBox) return;
         if (getBackgroundStyle() === "color" && !isExperimentEnabled("refinedBackground")) return;
         void ApplyDynamicBackground(contentBox, PAGE_BACKGROUND_KEY);
-      }).Start();
+      };
+      syncCoverArtNow = syncCoverArt;
+      new IntervalManager(0.5, syncCoverArt).Start();
     }
 
     // Spotify can restore the track before the songchange relay is attached and never send one for
@@ -1080,11 +1192,22 @@ async function main() {
       fetchLyrics(Spicetify.Player.data?.item?.uri).then(ApplyLyrics);
     });
 
-    new IntervalManager(ScrollingIntervalTime, () => {
-      if (ScrollSimplebar) {
-        ScrollToActiveLine(ScrollSimplebar);
-      }
-    }).Start();
+    {
+      const scrollInterval = new IntervalManager(ScrollingIntervalTime, () => {
+        if (ScrollSimplebar) {
+          ScrollToActiveLine(ScrollSimplebar);
+        }
+      });
+      const syncScrollLoop = (mounted: boolean) => {
+        if (mounted) {
+          if (!scrollInterval.Running) scrollInterval.Start();
+        } else if (scrollInterval.Running) {
+          scrollInterval.Stop();
+        }
+      };
+      onScrollSimplebarChange(syncScrollLoop);
+      syncScrollLoop(Boolean(ScrollSimplebar));
+    }
 
     interface Location {
       pathname: string;
@@ -1198,37 +1321,101 @@ async function main() {
 
     {
       type LoopType = "context" | "track" | "none";
-      let lastLoopType: LoopType | null = null;
-      // These interval managers are intentionally not stored in variables that are used elsewhere
-      // They are self-running background processes that continue to run throughout the app lifecycle
-      // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      new IntervalManager(Infinity, () => {
-        const LoopState = Spicetify.Player.getRepeat();
-        const LoopType: LoopType = LoopState === 1 ? "context" : LoopState === 2 ? "track" : "none";
-        SpotifyPlayer.LoopType = LoopType;
-        if (lastLoopType !== LoopType) {
-          Global.Event.evoke("playback:loop", LoopType);
-        }
-        lastLoopType = LoopType;
-      }).Start();
-    }
-
-    {
       type ShuffleType = "smart" | "normal" | "none";
-      let lastShuffleType: ShuffleType | null = null;
-      // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      new IntervalManager(Infinity, () => {
-        const ShuffleType: ShuffleType = (Spicetify.Player as any).origin._state.smartShuffle
-          ? "smart"
-          : (Spicetify.Player as any).origin._state.shuffle
-            ? "normal"
-            : "none";
-        SpotifyPlayer.ShuffleType = ShuffleType;
-        if (lastShuffleType !== ShuffleType) {
-          Global.Event.evoke("playback:shuffle", ShuffleType);
+      let lastRepeat: number | null = null;
+      let lastShuffle: boolean | null = null;
+      let lastSmartShuffle: boolean | null = null;
+      let fallbackTimer: ReturnType<typeof setInterval> | null = null;
+      let modesListenerAttached = false;
+
+      const syncPlaybackModes = (eventData?: {
+        repeat?: number;
+        shuffle?: boolean;
+        smartShuffle?: boolean;
+      }) => {
+        const state = (Spicetify.Player as any)?.origin?._state;
+        const repeat =
+          typeof eventData?.repeat === "number" ? eventData.repeat : Spicetify.Player.getRepeat();
+        const shuffle =
+          typeof eventData?.shuffle === "boolean" ? eventData.shuffle : Boolean(state?.shuffle);
+        const smartShuffle =
+          typeof eventData?.smartShuffle === "boolean"
+            ? eventData.smartShuffle
+            : Boolean(state?.smartShuffle);
+
+        const loopType: LoopType = repeat === 1 ? "context" : repeat === 2 ? "track" : "none";
+        if (repeat !== lastRepeat || SpotifyPlayer.LoopType !== loopType) {
+          lastRepeat = repeat;
+          SpotifyPlayer.LoopType = loopType;
+          Global.Event.evoke("playback:loop", loopType);
         }
-        lastShuffleType = ShuffleType;
-      }).Start();
+
+        const shuffleType: ShuffleType = smartShuffle ? "smart" : shuffle ? "normal" : "none";
+        if (
+          shuffle !== lastShuffle ||
+          smartShuffle !== lastSmartShuffle ||
+          SpotifyPlayer.ShuffleType !== shuffleType
+        ) {
+          lastShuffle = shuffle;
+          lastSmartShuffle = smartShuffle;
+          SpotifyPlayer.ShuffleType = shuffleType;
+          Global.Event.evoke("playback:shuffle", shuffleType);
+        }
+      };
+
+      const stopFallback = () => {
+        if (fallbackTimer !== null) {
+          clearInterval(fallbackTimer);
+          fallbackTimer = null;
+        }
+      };
+
+      const startFallbackIfNeeded = () => {
+        if (modesListenerAttached || !Fullscreen.IsOpen || fallbackTimer !== null) return;
+        fallbackTimer = setInterval(() => {
+          if (!Fullscreen.IsOpen || modesListenerAttached) {
+            stopFallback();
+            return;
+          }
+          const hidden = PageContainer?.ownerDocument.hidden ?? document.hidden;
+          if (!hidden) syncPlaybackModes();
+        }, 250);
+      };
+
+      const attachModesListener = () => {
+        if (modesListenerAttached) return true;
+        try {
+          const events = Spicetify.Platform?.PlayerAPI?.getEvents?.();
+          if (typeof events?.addListener === "function") {
+            events.addListener("update", (e: any) => {
+              syncPlaybackModes(e?.data);
+            });
+            modesListenerAttached = true;
+            stopFallback();
+            return true;
+          }
+        } catch (err) {
+          playbackLogger.warn("Couldn't listen for PlayerAPI update events", err);
+        }
+        return false;
+      };
+
+      syncPlaybackModes();
+      if (!attachModesListener()) {
+        startFallbackIfNeeded();
+        Whentil.When(
+          () => typeof Spicetify.Platform?.PlayerAPI?.getEvents?.()?.addListener === "function",
+          () => {
+            if (attachModesListener()) syncPlaybackModes();
+          }
+        );
+      }
+
+      Global.Event.listen("fullscreen:open", () => {
+        syncPlaybackModes();
+        startFallbackIfNeeded();
+      });
+      Global.Event.listen("fullscreen:exit", stopFallback);
     }
 
     {
@@ -1258,14 +1445,19 @@ async function main() {
 
     {
       let lastPosition = 0;
-      // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      new IntervalManager(0.5, () => {
+      const syncPosition = () => {
+        if (!Fullscreen.IsOpen) return;
+        if (PageContainer?.ownerDocument.hidden ?? document.hidden) return;
         const pos = SpotifyPlayer.GetPosition();
         if (pos !== lastPosition) {
+          lastPosition = pos;
           Global.Event.evoke("playback:position", pos);
         }
-        lastPosition = pos;
-      }).Start();
+      };
+      syncPositionNow = syncPosition;
+      Global.Event.listen("fullscreen:open", syncPosition);
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      new IntervalManager(0.5, syncPosition).Start();
     }
 
     /* {

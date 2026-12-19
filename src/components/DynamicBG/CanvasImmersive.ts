@@ -341,6 +341,7 @@ function Unmount() {
   clearHoldTimer();
   generation++;
   active = false;
+  syncAmbientLoop();
   clearSuspendTimer();
   clearRetryTimer();
   SetKawarpSuspended(PAGE_BACKGROUND_KEY, false);
@@ -647,6 +648,7 @@ function activate() {
   if (!mount || active) return;
   active = true;
   ambientPrimed = false;
+  syncAmbientLoop();
   toggleDockLayout(mount, true);
   // The cover background is hidden under the backdrop once the fade ends; stop rendering it.
   clearSuspendTimer();
@@ -661,6 +663,7 @@ function deactivate() {
   if (!mount || !active) return;
   finishSideSwap();
   active = false;
+  syncAmbientLoop();
   clearSuspendTimer();
   SetKawarpSuspended(PAGE_BACKGROUND_KEY, false);
   toggleDockLayout(mount, false);
@@ -804,8 +807,13 @@ async function Refresh(isRetry = false) {
 
 // The backdrop is the current canvas frame drawn into a tiny canvas and blurred there, so the
 // blur costs a few thousand pixels instead of a full-screen filter. CSS scales it up.
-onAnimationFrame((timestamp) => {
-  if (!mount || !active) return;
+let stopAmbientFrames: (() => void) | null = null;
+
+function drawAmbient(timestamp: number) {
+  if (!mount || !active) {
+    syncAmbientLoop();
+    return;
+  }
   if (timestamp - lastAmbientDraw < AMBIENT_INTERVAL_MS) return;
   const video = mount.layers[mount.current].video;
   if (
@@ -827,7 +835,16 @@ onAnimationFrame((timestamp) => {
   ctx.globalAlpha = ambientPrimed ? 0.3 : 1;
   ctx.drawImage(video, (w - dw) / 2, (h - dh) / 2, dw, dh);
   ambientPrimed = true;
-});
+}
+
+function syncAmbientLoop() {
+  if (mount && active) {
+    stopAmbientFrames ??= onAnimationFrame(drawAmbient);
+  } else if (stopAmbientFrames) {
+    stopAmbientFrames();
+    stopAmbientFrames = null;
+  }
+}
 
 let needsRefreshOnVisible = false;
 Global.Event.listen("page:open", () => {

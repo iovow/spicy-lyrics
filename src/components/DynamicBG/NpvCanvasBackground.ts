@@ -1,9 +1,14 @@
 import type Kawarp from "@kawarp/core";
 import type { KawarpVideoOptions } from "@kawarp/core";
-import { isExperimentEnabled } from "../../utils/experiments.ts";
+import { isExperimentEnabled, onExperimentChange } from "../../utils/experiments.ts";
 import { onAnimationFrame } from "../../utils/AnimationFrameLoop.ts";
 import Logger from "../../utils/Logger.ts";
-import ApplyDynamicBackground, { KawarpMap } from "./dynamicBackground.ts";
+import ApplyDynamicBackground, {
+  isKawarpActive,
+  isKawarpSuspended,
+  KawarpMap,
+  onKawarpMapChange,
+} from "./dynamicBackground.ts";
 
 const npvCanvasLogger = new Logger("NPV Canvas Background");
 
@@ -102,16 +107,28 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
-onAnimationFrame((timestamp) => {
+let stopFrames: (() => void) | null = null;
+
+function shouldFollow(): boolean {
+  return (
+    isKawarpActive(NPV_KAWARP_KEY) &&
+    isExperimentEnabled("npvCanvasBackground") &&
+    !document.body.classList.contains(NPV_CARD_EXPANDED_CLASS)
+  );
+}
+
+function tick(timestamp: number) {
   const kawarp = KawarpMap.get(NPV_KAWARP_KEY);
   // While the lyrics card is expanded to full height the background shows the cover, and
   // follows the canvas again once it's collapsed.
   if (
     !kawarp ||
+    !isKawarpActive(NPV_KAWARP_KEY) ||
     !isExperimentEnabled("npvCanvasBackground") ||
     document.body.classList.contains(NPV_CARD_EXPANDED_CLASS)
   ) {
     if (followedKawarp) stopFollowing();
+    syncLoop();
     return;
   }
 
@@ -133,4 +150,32 @@ onAnimationFrame((timestamp) => {
     return;
   }
   followedKawarp = kawarp;
+}
+
+function syncLoop() {
+  if (shouldFollow()) {
+    stopFrames ??= onAnimationFrame(tick);
+    return;
+  }
+  if (stopFrames) {
+    stopFrames();
+    stopFrames = null;
+  }
+  if (followedKawarp && !isKawarpSuspended(NPV_KAWARP_KEY)) stopFollowing();
+  lastLookup = -Infinity;
+}
+
+onKawarpMapChange(syncLoop);
+onExperimentChange((experiment) => {
+  if (experiment.id === "npvCanvasBackground") syncLoop();
 });
+
+let cardWasExpanded = document.body.classList.contains(NPV_CARD_EXPANDED_CLASS);
+new MutationObserver(() => {
+  const expanded = document.body.classList.contains(NPV_CARD_EXPANDED_CLASS);
+  if (expanded === cardWasExpanded) return;
+  cardWasExpanded = expanded;
+  syncLoop();
+}).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+
+syncLoop();

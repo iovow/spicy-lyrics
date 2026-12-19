@@ -10,7 +10,13 @@ import Global from "../Global/Global.ts";
 import { SpotifyPlayer } from "../Global/SpotifyPlayer.ts";
 import { IsCardMode, PageContainer } from "../Pages/PageView.ts";
 import { GetArtworkPlacement } from "./CanvasImmersive.ts";
-import ApplyDynamicBackground, { KawarpMap, PAGE_BACKGROUND_KEY } from "./dynamicBackground.ts";
+import ApplyDynamicBackground, {
+  isKawarpActive,
+  isKawarpSuspended,
+  KawarpMap,
+  onKawarpMapChange,
+  PAGE_BACKGROUND_KEY,
+} from "./dynamicBackground.ts";
 import {
   CancelMotionPrefetch,
   ForgetArtworkUrl,
@@ -122,12 +128,18 @@ function disposeSlot(slot: Slot) {
   slot.video.removeAttribute("src");
   slot.video.load();
   slot.video.remove();
-  if (shownSlot === slot) shownSlot = null;
+  if (shownSlot === slot) {
+    shownSlot = null;
+    syncBackgroundFollowLoop();
+  }
   if (pendingSlot === slot) pendingSlot = null;
 }
 
 function fadeOutSlot(slot: Slot) {
-  if (shownSlot === slot) shownSlot = null;
+  if (shownSlot === slot) {
+    shownSlot = null;
+    syncBackgroundFollowLoop();
+  }
   if (pendingSlot === slot) pendingSlot = null;
   slot.cleanup.abort();
   if (slot.timeout) clearTimeout(slot.timeout);
@@ -191,6 +203,7 @@ async function reveal(slot: Slot, container: HTMLElement) {
   const previous = shownSlot;
   pendingSlot = null;
   shownSlot = slot;
+  syncBackgroundFollowLoop();
   slot.video.classList.add(VISIBLE_CLASS);
   // The new video is above the old one, so the old one goes once it is covered.
   if (previous && previous !== slot) setTimeout(() => disposeSlot(previous), FADE_IN_MS + 50);
@@ -390,6 +403,7 @@ function onPageOpen() {
       "queue_update",
       onQueueUpdate
     ) ?? null;
+  syncBackgroundFollowLoop();
   void Refresh();
 }
 
@@ -399,6 +413,7 @@ function onPageDestroy() {
   needsRefreshOnVisible = false;
   CancelMotionPrefetch();
   dropEverything();
+  syncBackgroundFollowLoop();
   observedDocument?.removeEventListener("visibilitychange", onVisibilityChange);
   observedDocument = null;
 }
@@ -414,10 +429,14 @@ onSongChangeScheduled(() => {
   needsRefreshOnVisible = false;
   void Refresh();
 });
-Global.Event.listen("nowbar:open", () => void Refresh());
+Global.Event.listen("nowbar:open", () => {
+  syncBackgroundFollowLoop();
+  void Refresh();
+});
 Global.Event.listen("nowbar:close", () => {
   CancelMotionPrefetch();
   syncPlayback();
+  syncBackgroundFollowLoop();
 });
 Global.Event.listen("playback:playpause", syncPlayback);
 Global.Event.listen("canvas-stage:change", () => void Refresh());
@@ -427,6 +446,7 @@ $motionArtwork.listen(() => void Refresh());
 const onLayoutMove = () =>
   setTimeout(() => {
     observeDocument();
+    syncBackgroundFollowLoop();
     void Refresh();
   }, 0);
 Global.Event.listen("fullscreen:open", onLayoutMove);
@@ -484,7 +504,18 @@ function backgroundOptionsFor(video: HTMLVideoElement): KawarpVideoOptions {
   return followOptions;
 }
 
-onAnimationFrame(() => {
+let stopBgFrames: (() => void) | null = null;
+
+function shouldFollowBackground(): boolean {
+  return (
+    isKawarpActive(PAGE_BACKGROUND_KEY) &&
+    $motionArtworkBackground.get() &&
+    shownSlot !== null &&
+    isNowBarShown()
+  );
+}
+
+function followBackgroundTick() {
   const kawarp = KawarpMap.get(PAGE_BACKGROUND_KEY);
   const slot = shownSlot;
   // The previous album's video stays on the cover for a moment after a skip; the new cover
@@ -498,6 +529,7 @@ onAnimationFrame(() => {
       : null;
   if (!kawarp || !video || video === failedVideo || !$motionArtworkBackground.get()) {
     if (followedKawarp) stopFollowingBackground();
+    if (!shouldFollowBackground()) syncBackgroundFollowLoop();
     return;
   }
   // Re-asserted every frame: a cover load replaces the video, and loadVideo with the element
@@ -510,4 +542,20 @@ onAnimationFrame(() => {
     return;
   }
   followedKawarp = kawarp;
-});
+}
+
+function syncBackgroundFollowLoop() {
+  if (shouldFollowBackground()) {
+    stopBgFrames ??= onAnimationFrame(followBackgroundTick);
+    return;
+  }
+  if (stopBgFrames) {
+    stopBgFrames();
+    stopBgFrames = null;
+  }
+  if (followedKawarp && !isKawarpSuspended(PAGE_BACKGROUND_KEY)) stopFollowingBackground();
+}
+
+onKawarpMapChange(syncBackgroundFollowLoop);
+$motionArtworkBackground.listen(syncBackgroundFollowLoop);
+syncBackgroundFollowLoop();

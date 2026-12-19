@@ -58,13 +58,21 @@ function writeDockLift(header: HTMLElement, dockLift: number) {
   dockLiftWritten = { el: header, value };
 }
 
-// Canvas Stage's stage element, kept between frames instead of looked up on each one.
+// Canvas Stage's stage element and MediaBox, kept between frames instead of looked up on each one.
 let canvasStage: HTMLElement | null = null;
+let cachedMediaBox: HTMLElement | null = null;
 
 function getCanvasStage(): HTMLElement | null {
   if (canvasStage?.isConnected && PageContainer?.contains(canvasStage)) return canvasStage;
   canvasStage = PageContainer?.querySelector<HTMLElement>(".ContentBox > .CanvasStage") ?? null;
   return canvasStage;
+}
+
+function getMediaBox(): HTMLElement | null {
+  if (cachedMediaBox?.isConnected && PageContainer?.contains(cachedMediaBox)) return cachedMediaBox;
+  cachedMediaBox =
+    PageContainer?.querySelector<HTMLElement>(".ContentBox .NowBar .Header .MediaBox") ?? null;
+  return cachedMediaBox;
 }
 
 let visualsApplied = false;
@@ -110,9 +118,7 @@ const RunMediaBoxAnimation = () => {
     if (!isDockLayout()) dockLiftSpring.SetGoal(dockLiftSpring.GetGoal(), true);
     const dockLift = dockLiftSpring.Step(deltaTime);
 
-    const MediaBox = PageContainer?.querySelector<HTMLElement>(
-      ".ContentBox .NowBar .Header .MediaBox"
-    );
+    const MediaBox = getMediaBox();
 
     if (MediaBox) {
       MediaBox.style.setProperty("--ArtworkBrightness", artworkBrightness.toString());
@@ -154,9 +160,7 @@ export const SetControlsDragLock = (locked: boolean) => {
 // transition instead of following the spring (the view controls beside the cover, PlayerBelowCover.css).
 // Written only when it changes, so it costs one style change per hover change, not one per frame.
 const SetControlsState = (goal: number) => {
-  const mediaBox = PageContainer?.querySelector<HTMLElement>(
-    ".ContentBox .NowBar .Header .MediaBox"
-  );
+  const mediaBox = getMediaBox();
   if (!mediaBox) return;
   const state = goal <= 0 ? "Hidden" : goal < 0.9 ? "Dim" : "Full";
   if (mediaBox.dataset.controls !== state) mediaBox.dataset.controls = state;
@@ -372,6 +376,9 @@ function CleanupMediaBox() {
   mediaBoxHover = false;
   pageHover = false;
   controlsDragLock = false;
+  cachedMediaBox = null;
+  canvasStage = null;
+  dockLiftWritten = null;
 }
 
 // Bumped by every Open and Close. The deferred work either one schedules checks

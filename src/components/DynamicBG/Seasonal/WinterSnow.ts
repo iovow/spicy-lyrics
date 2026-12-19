@@ -780,11 +780,15 @@ function frame(timestamp: number) {
 }
 
 function upkeep() {
-  if (layers().some((l) => !l.isAttached) || npvLayer?.host !== (npvHost() ?? undefined)) {
+  const activeLayers = layers();
+  if (
+    (!document.hidden && npvLayer?.host !== (npvHost() ?? undefined)) ||
+    activeLayers.some((l) => !l.host.ownerDocument.hidden && !l.isAttached)
+  ) {
     UpdateWinterSnow();
   }
-  for (const layer of layers()) {
-    if (!layer.rendering) continue;
+  for (const layer of activeLayers) {
+    if (!layer.rendering || layer.host.ownerDocument.hidden) continue;
     layer.syncScale();
     layer.updateTextRegion();
   }

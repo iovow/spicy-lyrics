@@ -17,6 +17,7 @@ import {
   removeLinesEvListener,
   setRomanizedStatus,
 } from "../../utils/Lyrics/lyrics.ts";
+import { disconnectSweepObserver } from "../../utils/Lyrics/Animator/Lyrics/LyricsAnimator.ts";
 import {
   CleanupScrollEvents,
   InitializeScrollEvents,
@@ -27,7 +28,7 @@ import {
   ScrollSimplebar,
 } from "../../utils/Scrolling/Simplebar/ScrollSimplebar.ts";
 import ApplyDynamicBackground, {
-  KawarpMap,
+  deleteKawarp,
   PAGE_BACKGROUND_KEY,
 } from "../DynamicBG/dynamicBackground.ts";
 import {
@@ -469,10 +470,10 @@ async function DestroyPage() {
   // close already playing, so it can't re-insert this page afterwards.
   Fullscreen.CloseImmediately();
 
-  KawarpMap.get(PAGE_BACKGROUND_KEY)?.dispose();
-  KawarpMap.delete(PAGE_BACKGROUND_KEY);
+  deleteKawarp(PAGE_BACKGROUND_KEY);
   ResetLastLine();
   CleanupScrollEvents();
+  disconnectSweepObserver();
   PageResizeListener?.disconnect(); // Disconnect the observer
   PageResizeListener = null;
   MetadataScroller?.destroy();

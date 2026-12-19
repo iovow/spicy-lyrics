@@ -114,7 +114,8 @@ export function deleteKawarp(key: HTMLElement | string): void {
   const kawarp = KawarpMap.get(key);
   if (!kawarp) return;
   KawarpMap.delete(key);
-  kawarp.dispose();
+  if (key === NPV_BACKGROUND_KEY) lastNpvKawarpRender = -Infinity;
+  disposeKawarp(kawarp);
   notifyKawarpMapChange();
 }
 
@@ -138,6 +139,7 @@ export function SetKawarpSuspended(key: HTMLElement | string, suspended: boolean
   if (suspendedKawarpKeys.has(key) === suspended) return;
   if (suspended) suspendedKawarpKeys.add(key);
   else suspendedKawarpKeys.delete(key);
+  if (key === NPV_BACKGROUND_KEY) lastNpvKawarpRender = -Infinity;
   const kawarp = KawarpMap.get(key);
   // Speed changes skip a suspended instance; it catches up here.
   if (kawarp && !suspended) applyAnimationSpeed(kawarp);
@@ -212,6 +214,31 @@ function setMotionTrack(uri: string, data: AudioAnalysisData | null) {
   motionTrack = { uri, model: data ? new TrackMotion(data) : null };
 }
 
+const NPV_BACKGROUND_KEY = "npvbg";
+const NPV_KAWARP_FRAME_INTERVAL_MS = 1000 / 60;
+const NPV_FRAME_SLACK_MS = 1;
+let lastNpvKawarpRender = -Infinity;
+
+const disposedKawarps = new WeakSet<Kawarp>();
+const kawarpTransitionTimers = new WeakMap<Kawarp, ReturnType<typeof setTimeout>>();
+const retireLayerTimers = new WeakMap<Element, ReturnType<typeof setTimeout>>();
+const revealLayerTimers = new WeakMap<Element, ReturnType<typeof setTimeout>>();
+
+function clearTrackedTimer(timer: ReturnType<typeof setTimeout> | undefined) {
+  if (timer !== undefined) clearTimeout(timer);
+}
+
+function disposeKawarp(kawarp: Kawarp | undefined): void {
+  if (!kawarp || disposedKawarps.has(kawarp)) return;
+  disposedKawarps.add(kawarp);
+  const pendingTransition = kawarpTransitionTimers.get(kawarp);
+  if (pendingTransition !== undefined) {
+    clearTrackedTimer(pendingTransition);
+    kawarpTransitionTimers.delete(kawarp);
+  }
+  kawarp.dispose();
+}
+
 function renderKawarpFrame(timestamp: number) {
   if (!hasAnyActiveKawarp()) {
     notifyKawarpMapChange();
@@ -235,6 +262,14 @@ function renderKawarpFrame(timestamp: number) {
 
   KawarpMap.forEach((kawarp, key) => {
     if (!runningKawarps.has(kawarp) || suspendedKawarpKeys.has(key)) return;
+    if (key === NPV_BACKGROUND_KEY) {
+      const elapsed = timestamp - lastNpvKawarpRender;
+      if (elapsed < NPV_KAWARP_FRAME_INTERVAL_MS - NPV_FRAME_SLACK_MS) return;
+      lastNpvKawarpRender =
+        elapsed >= NPV_KAWARP_FRAME_INTERVAL_MS && elapsed < NPV_KAWARP_FRAME_INTERVAL_MS * 2
+          ? timestamp - (elapsed % NPV_KAWARP_FRAME_INTERVAL_MS)
+          : timestamp;
+    }
     // A no-op unless the pass count changes (the page moving into or out of the popup).
     kawarp.blurPasses = blurPassesFor(kawarp, key, reactive);
     if (!reactive) {
@@ -303,15 +338,21 @@ function retireLayers(host: HTMLElement, keep: Element | null): boolean {
     const kawarp = canvasKawarps.get(layer);
     if (kawarp) {
       for (const [key, instance] of KawarpMap) {
-        if (instance === kawarp) KawarpMap.delete(key);
+        if (instance === kawarp) {
+          KawarpMap.delete(key);
+          if (key === NPV_BACKGROUND_KEY) lastNpvKawarpRender = -Infinity;
+        }
       }
       notifyKawarpMapChange();
     }
     // A timer, not transitionend: that never fires in a hidden window.
-    setTimeout(() => {
+    clearTrackedTimer(retireLayerTimers.get(layer));
+    const retireTimer = setTimeout(() => {
+      retireLayerTimers.delete(layer);
       layer.remove();
-      kawarp?.dispose();
+      disposeKawarp(kawarp);
     }, layerSettleMs());
+    retireLayerTimers.set(layer, retireTimer);
   }
   return replaced;
 }
@@ -323,7 +364,12 @@ function revealLayer(host: HTMLElement, layer: HTMLElement) {
   // The original look only animates a replacement; the refined one also fades in the first layer.
   if (!replaced && !isRefined()) return;
   layer.classList.add("transition_In");
-  setTimeout(() => layer.classList.remove("transition_In"), layerSettleMs());
+  clearTrackedTimer(revealLayerTimers.get(layer));
+  const revealTimer = setTimeout(() => {
+    revealLayerTimers.delete(layer);
+    layer.classList.remove("transition_In");
+  }, layerSettleMs());
+  revealLayerTimers.set(layer, revealTimer);
 }
 
 // ─── Track ───────────────────────────────────────────────────────────────────
@@ -713,11 +759,15 @@ async function applyKawarpBackground(host: HTMLElement, key: string, track: Trac
     dynamicBgLogger.warn("Dynamic background load failed", err);
     return;
   }
-  if (!cssFade) {
-    setTimeout(
-      () => kawarp.setOptions({ transitionDuration: KawarpTransitionDuration }),
-      KawarpOptionsStatic.transitionDuration * 2
-    );
+  if (!cssFade && !disposedKawarps.has(kawarp)) {
+    clearTrackedTimer(kawarpTransitionTimers.get(kawarp));
+    const transitionTimer = setTimeout(() => {
+      kawarpTransitionTimers.delete(kawarp);
+      if (!disposedKawarps.has(kawarp)) {
+        kawarp.setOptions({ transitionDuration: KawarpTransitionDuration });
+      }
+    }, KawarpOptionsStatic.transitionDuration * 2);
+    kawarpTransitionTimers.set(kawarp, transitionTimer);
   }
 }
 
@@ -937,7 +987,7 @@ function reapplyPageBackground() {
         KawarpMap.delete(PAGE_BACKGROUND_KEY);
         removed = true;
       }
-      kawarp?.dispose();
+      disposeKawarp(kawarp);
       pending.remove();
     }
     if (removed) notifyKawarpMapChange();

@@ -11,12 +11,13 @@ import Logger from "../Logger.ts";
 import { $lyricsSize, $rendererVisualStyle, isBloomRenderer, $smoothScrolling } from "../stores.ts";
 import { $experiment, isExperimentEnabled } from "../experiments.ts";
 import { cancelCappedFrame, requestCappedFrame } from "../AnimationFrameLoop.ts";
+import { schedulePostPaint, type PostPaintCancel } from "../postPaint.ts";
 import { cubicBezier } from "./Animator/CubicBezier.ts";
 
 // Gap scale factors relative to 1cqw (containerWidth / 100).
 // Gap is baked into each wrapper's padding-bottom so items can have
 // different trailing gaps without any virtualizer-level workaround.
-const GAP_NORMAL = 1;      // 1cqw — line↔line and bg-line↔next-line
+const GAP_NORMAL = 1; // 1cqw — line↔line and bg-line↔next-line
 const GAP_LINE_TO_BG = 0.2; // 0.2cqw — line↔bg-line (bg sits closer to its parent)
 
 const ESTIMATE: Record<string, number> = {
@@ -148,8 +149,21 @@ function stepCascadeRow(row: CascadeRow, dt: number, w: number): void {
   row.v = (row.v - w * k * dt) * q;
 }
 
-const isRefreshedSimpleLyrics = (): boolean =>
-  isBloomRenderer();
+const isRefreshedSimpleLyrics = (): boolean => isBloomRenderer();
+
+// Bounded cache of computed line font sizes across track switches at identical
+// viewport/layout settings, avoiding a synchronous getComputedStyle() during mount.
+const GAP_FONT_CACHE_MAX = 16;
+const gapFontCache = new Map<string, number>();
+
+function setGapFontCache(key: string, px: number): void {
+  gapFontCache.delete(key);
+  gapFontCache.set(key, px);
+  if (gapFontCache.size > GAP_FONT_CACHE_MAX) {
+    const oldest = gapFontCache.keys().next().value;
+    if (oldest !== undefined) gapFontCache.delete(oldest);
+  }
+}
 
 // Spring with Increased Line Spacing on: a quarter tighter than Bloom.
 const SPRING_WIDE_GAP_EM = REFRESHED_GAP_EM * 0.75;
@@ -313,6 +327,7 @@ class LyricsVirtualizer {
   private _gapEm = 0;
   // Font size of a lyrics line, for the wide gap; 0 until one is mounted.
   private _gapFontPx = 0;
+  private _cancelGapFontVerify: PostPaintCancel | null = null;
   // Background Vocal Pop-Out (experiment), cached like _refreshed. While it's on,
   // a background line without GroupActive is collapsed (Mixed.css) and sized 0.
   private _bgPop = false;
@@ -378,15 +393,57 @@ class LyricsVirtualizer {
     return GAP_NORMAL * cqw;
   }
 
-  // Reads a mounted lyrics line's font size into _gapFontPx. Costs a style
-  // recalc, so it only runs where a layout read follows anyway. True on change.
-  private _readGapFont(): boolean {
+  private _gapFontCacheKey(): string | null {
+    const page = this._virtualContainer?.closest("#SpicyLyricsPage");
+    if (!page) return null;
+    const flags =
+      (page.classList.contains("CardMode") ? 1 : 0) |
+      (page.closest("#SpicyLyricsNPVCard.Expanded") ? 2 : 0) |
+      (page.classList.contains("UseSpicyFont") ? 4 : 0) |
+      (page.classList.contains("CompactMode") ? 8 : 0) |
+      (page.classList.contains("ForcedCompactMode") ? 16 : 0) |
+      (page.classList.contains("SpicyRenderer") ? 32 : 0) |
+      (page.closest(".spicy-pip-wrapper") ? 64 : 0);
+    const dpr = this._scrollEl?.ownerDocument.defaultView?.devicePixelRatio ?? 1;
+    return `${this._containerWidth}|${$lyricsSize.get()}|${flags}|${this._gapEm}|${this._refreshed ? "1" : "0"}|${dpr}`;
+  }
+
+  private _scheduleGapFontVerify(v: Virtualizer<HTMLElement, HTMLElement>): void {
+    if (this._cancelGapFontVerify) return;
+    this._cancelGapFontVerify = schedulePostPaint(
+      () => {
+        this._cancelGapFontVerify = null;
+        if (this._virtualizer !== v || this._gapEm <= 0) return;
+        if (this._readGapFont(true)) {
+          this._remeasureVisible(true);
+        }
+      },
+      { visualOnly: true }
+    );
+  }
+
+  // Reads a mounted line's font size into _gapFontPx; when force is false, reuses
+  // the cached reading for identical layout settings and verifies post-paint.
+  private _readGapFont(force = false): boolean {
+    const cacheKey = this._gapFontCacheKey();
+    if (!force && cacheKey !== null) {
+      const cached = gapFontCache.get(cacheKey);
+      if (cached !== undefined && cached > 0) {
+        const changed = Math.abs(cached - this._gapFontPx) >= 0.5;
+        if (changed) this._gapFontPx = cached;
+        gapFontCache.delete(cacheKey);
+        gapFontCache.set(cacheKey, cached);
+        if (this._virtualizer) this._scheduleGapFontVerify(this._virtualizer);
+        return changed;
+      }
+    }
     for (const idx of this._mountedIndices) {
       const el = this._allElements[idx];
       if (!el?.isConnected) continue;
       if (el.classList.contains("musical-line") || el.classList.contains("bg-line")) continue;
       const px = parseFloat(getComputedStyle(el).fontSize);
       if (!(px > 0)) continue;
+      if (cacheKey !== null) setGapFontCache(cacheKey, px);
       const changed = Math.abs(px - this._gapFontPx) >= 0.5;
       if (changed) this._gapFontPx = px;
       return changed;
@@ -419,7 +476,7 @@ class LyricsVirtualizer {
       }
     }
     this._gapEm = next;
-    if (next > 0) this._readGapFont();
+    if (next > 0) this._readGapFont(true);
     if (!v || !sizes) return;
     for (const [idx, oldGap] of oldGaps) {
       const size = sizes.get(idx);
@@ -490,7 +547,7 @@ class LyricsVirtualizer {
       }
     }
     // Refreshed Simple Lyrics sizes its gaps from the font; the unrefreshed gaps don't move.
-    if (this._refreshed) this._readGapFont();
+    if (this._refreshed) this._readGapFont(true);
     this._blockLayoutGlide(LAYOUT_GLIDE_BLOCK_MS);
     // The list jumps to its new layout; anything moving there would aim at the old one.
     this._stopSmoothScroll();
@@ -519,7 +576,8 @@ class LyricsVirtualizer {
       const height = row.offsetHeight;
       if (height <= 0) continue;
       const style = getComputedStyle(row);
-      const total = height + (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0);
+      const total =
+        height + (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0);
       const kind = romanizedRowKind(row);
       const prev = out.get(kind);
       if (prev === undefined || total < prev) out.set(kind, total);
@@ -601,7 +659,10 @@ class LyricsVirtualizer {
         const row = el.querySelector<HTMLElement>(":scope > .RomanizedRow");
         if (!row) continue;
         const height =
-          sample.get(romanizedRowKind(row)) ?? sample.get("lead") ?? sample.values().next().value ?? 0;
+          sample.get(romanizedRowKind(row)) ??
+          sample.get("lead") ??
+          sample.values().next().value ??
+          0;
         if (height > 0) add(idx, Math.max(0, prev + sign * height), prev);
       }
     }
@@ -619,7 +680,9 @@ class LyricsVirtualizer {
       this._stopSmoothScroll();
       this._stopCascade();
       // Where each row on screen is seen now, mid-glide included.
-      const seen = mounted.map((wrapper) => new DOMMatrixReadOnly(getComputedStyle(wrapper).transform).m42);
+      const seen = mounted.map(
+        (wrapper) => new DOMMatrixReadOnly(getComputedStyle(wrapper).transform).m42
+      );
       const from = scrollEl.scrollTop;
       // Sized first, so a longer list isn't clamped to the old height.
       this._virtualContainer.style.height = `${v.getTotalSize()}px`;
@@ -657,7 +720,8 @@ class LyricsVirtualizer {
     let bgFirst = Infinity;
     if (this._bgPop) {
       for (const index of indices) {
-        if (index < bgFirst && this._allElements[index]?.classList.contains("bg-line")) bgFirst = index;
+        if (index < bgFirst && this._allElements[index]?.classList.contains("bg-line"))
+          bgFirst = index;
       }
     }
     const toMeasure: HTMLElement[] = [];
@@ -725,12 +789,7 @@ class LyricsVirtualizer {
     // the target's place every frame and needs nothing. A list that has come
     // to rest is left alone; the animator holds an ended group open until the
     // list next moves, so a fold always lands inside a motion.
-    if (
-      target &&
-      bgFirst < target.index &&
-      this._smoothRAF === null &&
-      this._retryMotion()
-    ) {
+    if (target && bgFirst < target.index && this._smoothRAF === null && this._retryMotion()) {
       let moved = 0;
       above.forEach((i, k) => (moved += (sizeOf(i) ?? 0) - before[k]));
       for (const { index, prev } of resized) {
@@ -815,8 +874,8 @@ class LyricsVirtualizer {
       // a 0 estimate for an Active dotline lets every following item render at
       // a wrong start position until the ResizeObserver catches up.
       h = isOpenInterlude(el) ? ESTIMATE.default : ESTIMATE["musical-line"];
-    }
-    else if (el.classList.contains("bg-line")) h = this._isCollapsedBg(el) ? 0 : ESTIMATE["bg-line"];
+    } else if (el.classList.contains("bg-line"))
+      h = this._isCollapsedBg(el) ? 0 : ESTIMATE["bg-line"];
     else h = ESTIMATE.default;
     return (h * $lyricsSize.get()) / 100 + this._itemGap(index);
   };
@@ -827,7 +886,7 @@ class LyricsVirtualizer {
     return el.offsetHeight;
   }
 
-  private _remeasureVisible(): void {
+  private _remeasureVisible(skipGapFontRead = false): void {
     const v = this._virtualizer;
     if (!v) return;
     virtualizerLogger.debug("Remeasure pass started", {
@@ -835,7 +894,7 @@ class LyricsVirtualizer {
       containerWidth: this._containerWidth,
     });
     // The font can change with the width (it is clamped), so re-read it here.
-    if (this._gapEm > 0) this._readGapFont();
+    if (!skipGapFontRead && this._gapEm > 0) this._readGapFont();
     const toMeasure: HTMLElement[] = [];
     for (const idx of this._mountedIndices) {
       const wrapper = this._wrappers[idx];
@@ -995,11 +1054,7 @@ class LyricsVirtualizer {
     }, 200);
   };
 
-  init(
-    scrollEl: HTMLElement,
-    virtualContainer: HTMLElement,
-    lineElements: HTMLElement[]
-  ): void {
+  init(scrollEl: HTMLElement, virtualContainer: HTMLElement, lineElements: HTMLElement[]): void {
     virtualizerLogger.info("Initializing lyrics virtualizer", {
       lineCount: lineElements.length,
       scrollClientHeight: scrollEl.clientHeight,
@@ -1008,8 +1063,14 @@ class LyricsVirtualizer {
     this.destroy();
     this._maid = new Maid();
     this._maid.Give(() => {
-      if (this._scrollEndTimer !== null) { clearTimeout(this._scrollEndTimer); this._scrollEndTimer = null; }
-      if (this._resizeRAF !== null) { cancelAnimationFrame(this._resizeRAF); this._resizeRAF = null; }
+      if (this._scrollEndTimer !== null) {
+        clearTimeout(this._scrollEndTimer);
+        this._scrollEndTimer = null;
+      }
+      if (this._resizeRAF !== null) {
+        cancelAnimationFrame(this._resizeRAF);
+        this._resizeRAF = null;
+      }
     });
     this._allElements = lineElements;
     this._indexByElement = new Map(lineElements.map((el, i) => [el, i]));
@@ -1039,80 +1100,88 @@ class LyricsVirtualizer {
     this._containerHeight = scrollEl.clientHeight;
     virtualizerLogger.debug("Initial container width resolved", containerWidth);
 
-    this._resizeObserver = this._maid!.Give(new ResizeObserver((entries) => {
-      const v = this._virtualizer;
-      if (!v) return;
-      // When minimized the scroll element collapses to 0×0 and every wrapper fires
-      // with 0 offsetHeight; caching those zeros corrupts the cache so on restore all
-      // items land at start=0. Only write measurements when the container is rendered.
-      if (this._scrollEl && this._scrollEl.clientWidth === 0) {
-        virtualizerLogger.debug("Skipping resize measure: container width is zero");
-        return;
-      }
-      const toMeasure: HTMLElement[] = [];
-      for (const entry of entries) {
-        const el = entry.target as HTMLElement;
-        if (!el.isConnected) continue;
-        if (el.getAttribute("data-index") === null) continue;
-        toMeasure.push(el);
-      }
-      // Rows above the line the list last scrolled to that change height after
-      // the aim (content another extension moves between lines as each turns
-      // Active) would shift that line off its place. They're forced through so
-      // a scroll in flight doesn't hold them back, and the line is aimed again
-      // here, before paint, with the rows snapping: a glide or a re-aim a frame
-      // later shows the line dipping and coming back.
-      const target = this._smoothRAF === null ? this._lastRetryTarget : null;
-      const above = target
-        ? toMeasure.filter((w) => Number(w.dataset.index) < target.index)
-        : [];
-      const sizes = (v as unknown as { itemSizeCache?: Map<number, number> }).itemSizeCache;
-      let moved = 0;
-      for (const w of above) {
-        const cached = sizes?.get(Number(w.dataset.index));
-        if (cached !== undefined) moved += this._measureHeight(w) - cached;
-      }
-      if (!target || Math.abs(moved) < 1 || !this._scrollEl) {
-        this._measureBatch(v, toMeasure);
-      } else {
-        this._blockLayoutGlide(LAYOUT_GLIDE_BLOCK_MS);
-        this._measureBatch(v, above, true);
-        this._measureBatch(v, toMeasure.filter((w) => !above.includes(w)));
-        virtualizerLogger.debug("Re-aiming after rows above the target resized", { moved, index: target.index });
-        this._flushQueuedChange(v);
-        if (this._scrollVerifyRAF !== null) cancelAnimationFrame(this._scrollVerifyRAF);
-        this._scrollVerifyRAF = null;
-        this._setConverging(true);
-        this._scrollToIndexWithRetry(
-          target.index,
-          target.align,
-          target.instant,
-          target.padding,
-          1,
-          this._scrollEl.scrollTop
-        );
-      }
-      if (toMeasure.length > 0 && this._resizeRAF === null) {
-        this._resizeRAF = requestAnimationFrame(() => {
-          this._resizeRAF = null;
-          if (this._virtualizer === v) {
-            virtualizerLogger.debug("ResizeObserver scheduled virtualizer update");
-            v._willUpdate();
-          }
-        });
-      }
-    }));
+    this._resizeObserver = this._maid!.Give(
+      new ResizeObserver((entries) => {
+        const v = this._virtualizer;
+        if (!v) return;
+        // When minimized the scroll element collapses to 0×0 and every wrapper fires
+        // with 0 offsetHeight; caching those zeros corrupts the cache so on restore all
+        // items land at start=0. Only write measurements when the container is rendered.
+        if (this._scrollEl && this._scrollEl.clientWidth === 0) {
+          virtualizerLogger.debug("Skipping resize measure: container width is zero");
+          return;
+        }
+        const toMeasure: HTMLElement[] = [];
+        for (const entry of entries) {
+          const el = entry.target as HTMLElement;
+          if (!el.isConnected) continue;
+          if (el.getAttribute("data-index") === null) continue;
+          toMeasure.push(el);
+        }
+        // Rows above the line the list last scrolled to that change height after
+        // the aim (content another extension moves between lines as each turns
+        // Active) would shift that line off its place. They're forced through so
+        // a scroll in flight doesn't hold them back, and the line is aimed again
+        // here, before paint, with the rows snapping: a glide or a re-aim a frame
+        // later shows the line dipping and coming back.
+        const target = this._smoothRAF === null ? this._lastRetryTarget : null;
+        const above = target ? toMeasure.filter((w) => Number(w.dataset.index) < target.index) : [];
+        const sizes = (v as unknown as { itemSizeCache?: Map<number, number> }).itemSizeCache;
+        let moved = 0;
+        for (const w of above) {
+          const cached = sizes?.get(Number(w.dataset.index));
+          if (cached !== undefined) moved += this._measureHeight(w) - cached;
+        }
+        if (!target || Math.abs(moved) < 1 || !this._scrollEl) {
+          this._measureBatch(v, toMeasure);
+        } else {
+          this._blockLayoutGlide(LAYOUT_GLIDE_BLOCK_MS);
+          this._measureBatch(v, above, true);
+          this._measureBatch(
+            v,
+            toMeasure.filter((w) => !above.includes(w))
+          );
+          virtualizerLogger.debug("Re-aiming after rows above the target resized", {
+            moved,
+            index: target.index,
+          });
+          this._flushQueuedChange(v);
+          if (this._scrollVerifyRAF !== null) cancelAnimationFrame(this._scrollVerifyRAF);
+          this._scrollVerifyRAF = null;
+          this._setConverging(true);
+          this._scrollToIndexWithRetry(
+            target.index,
+            target.align,
+            target.instant,
+            target.padding,
+            1,
+            this._scrollEl.scrollTop
+          );
+        }
+        if (toMeasure.length > 0 && this._resizeRAF === null) {
+          this._resizeRAF = requestAnimationFrame(() => {
+            this._resizeRAF = null;
+            if (this._virtualizer === v) {
+              virtualizerLogger.debug("ResizeObserver scheduled virtualizer update");
+              v._willUpdate();
+            }
+          });
+        }
+      })
+    );
 
-    this._classObserver = this._maid!.Give(new MutationObserver((mutations) => {
-      const v = this._virtualizer;
-      if (!v) return;
-      const indices: number[] = [];
-      for (const mutation of mutations) {
-        const index = this._indexByElement.get(mutation.target as HTMLElement);
-        if (index !== undefined) indices.push(index);
-      }
-      this._rowsChanged(v, indices);
-    }));
+    this._classObserver = this._maid!.Give(
+      new MutationObserver((mutations) => {
+        const v = this._virtualizer;
+        if (!v) return;
+        const indices: number[] = [];
+        for (const mutation of mutations) {
+          const index = this._indexByElement.get(mutation.target as HTMLElement);
+          if (index !== undefined) indices.push(index);
+        }
+        this._rowsChanged(v, indices);
+      })
+    );
     // Single subtree observer on the virtual container rather than one per element:
     // only mounted elements live there, so it scopes to where gap updates matter.
     this._classObserver.observe(virtualContainer, {
@@ -1160,10 +1229,11 @@ class LyricsVirtualizer {
     this._virtualizer._willUpdate();
     this._flushQueuedChange(this._virtualizer);
 
+    const initialVirtualizer = this._virtualizer;
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
-        const v = this._virtualizer;
-        if (!v || !this._scrollEl) return;
+        if (this._virtualizer !== initialVirtualizer || !this._scrollEl) return;
+        const v = initialVirtualizer;
         const settled = this._scrollEl.clientWidth;
         if (settled > 0 && Math.abs(settled - this._containerWidth) >= 1) {
           virtualizerLogger.debug("Post-init width settled to new value", {
@@ -1178,7 +1248,7 @@ class LyricsVirtualizer {
         // re-mount so the first paint isn't blank when opening the page.
         this._syncScrollRect();
         this._onVirtualizerChange(v);
-      })
+      });
     });
 
     scrollEl.addEventListener("scrollend", this._onScrollEnd, { passive: true });
@@ -1214,57 +1284,60 @@ class LyricsVirtualizer {
     this._spacer = spacer;
     this._maid!.Give(() => spacer.parentElement?.removeChild(spacer));
 
-    this._widthObserver = this._maid!.Give(new ResizeObserver(() => {
-      const v = this._virtualizer;
-      const el = this._scrollEl;
-      if (!v || !el) return;
-      const newWidth = el.clientWidth;
-      
-      if (newWidth === 0) {
-        virtualizerLogger.debug("Ignoring width change to 0 (likely minimized)");
-        return;
-      }
-      // The viewport moved under a glide in flight; have it re-read its geometry.
-      this._smoothGeometry = null;
-      if (this._spacer) this._spacer.style.height = `${el.clientHeight / 2}px`;
-      if (Math.abs(newWidth - this._containerWidth) < 1) {
-        // Width unchanged, but a height-only resize (vertical-only window resize,
-        // PIP) still changes the visible window. The early return would otherwise
-        // swallow it until the watchdog catches up; respond immediately here.
-        if (Math.abs(el.clientHeight - this._containerHeight) >= 1) {
-          virtualizerLogger.debug("Container height changed (width stable)", {
-            previous: this._containerHeight,
-            next: el.clientHeight,
-          });
-          this._containerHeight = el.clientHeight;
-          this._blockLayoutGlide(LAYOUT_GLIDE_BLOCK_MS);
-          v._willUpdate();
-        }
-        return;
-      }
-      
-      this._blockLayoutGlide(LAYOUT_GLIDE_BLOCK_MS);
-      virtualizerLogger.info("Container width changed", {
-        previous: this._containerWidth,
-        next: newWidth,
-      });
-      this._containerWidth = newWidth;
-      this._containerHeight = el.clientHeight;
+    this._widthObserver = this._maid!.Give(
+      new ResizeObserver(() => {
+        const v = this._virtualizer;
+        const el = this._scrollEl;
+        if (!v || !el) return;
+        const newWidth = el.clientWidth;
 
-      // Clear any existing timer
-      if (this._resizeDebounceTimer !== null) {
-        clearTimeout(this._resizeDebounceTimer);
-      }
-    
-      // Wait 150ms after the user STOPS resizing before measuring.
-      // This lets sluggish devices finish their DOM reflow before TanStack measures.
-      this._resizeDebounceTimer = setTimeout(() => {
-        this._resizeDebounceTimer = null;
-        virtualizerLogger.debug("Applying debounced resize remeasure");
-        this._remeasureVisible();
-        v._willUpdate();
-      }, 150);
-    }));
+        if (newWidth === 0) {
+          virtualizerLogger.debug("Ignoring width change to 0 (likely minimized)");
+          return;
+        }
+        // The viewport moved under a glide in flight; have it re-read its geometry.
+        this._smoothGeometry = null;
+        if (this._spacer) this._spacer.style.height = `${el.clientHeight / 2}px`;
+        if (Math.abs(newWidth - this._containerWidth) < 1) {
+          // Width unchanged, but a height-only resize (vertical-only window resize,
+          // PIP) still changes the visible window. The early return would otherwise
+          // swallow it until the watchdog catches up; respond immediately here.
+          if (Math.abs(el.clientHeight - this._containerHeight) >= 1) {
+            virtualizerLogger.debug("Container height changed (width stable)", {
+              previous: this._containerHeight,
+              next: el.clientHeight,
+            });
+            this._containerHeight = el.clientHeight;
+            this._blockLayoutGlide(LAYOUT_GLIDE_BLOCK_MS);
+            v._willUpdate();
+          }
+          return;
+        }
+
+        this._blockLayoutGlide(LAYOUT_GLIDE_BLOCK_MS);
+        virtualizerLogger.info("Container width changed", {
+          previous: this._containerWidth,
+          next: newWidth,
+        });
+        this._containerWidth = newWidth;
+        this._containerHeight = el.clientHeight;
+
+        // Clear any existing timer
+        if (this._resizeDebounceTimer !== null) {
+          clearTimeout(this._resizeDebounceTimer);
+        }
+
+        // Wait 150ms after the user STOPS resizing before measuring.
+        // This lets sluggish devices finish their DOM reflow before TanStack measures.
+        this._resizeDebounceTimer = setTimeout(() => {
+          this._resizeDebounceTimer = null;
+          if (this._virtualizer !== v) return;
+          virtualizerLogger.debug("Applying debounced resize remeasure");
+          this._remeasureVisible();
+          v._willUpdate();
+        }, 150);
+      })
+    );
     this._widthObserver.observe(scrollEl);
 
     // Watchdog catching drift within ~250ms when an observer notification above is
@@ -1277,11 +1350,11 @@ class LyricsVirtualizer {
     // has re-laid out so every re-mounted item gets correct heights.
     const _handleVisibilityRestore = () => {
       if (document.hidden) return;
+      const expected = this._virtualizer;
       this._blockLayoutGlide(LAYOUT_GLIDE_BLOCK_MS);
       virtualizerLogger.debug("Visibility restored; forcing remeasure cycle");
       requestAnimationFrame(() => {
-        const v = this._virtualizer;
-        if (!v || !this._scrollEl) return;
+        if (this._virtualizer !== expected || !this._scrollEl || !expected) return;
         const w = this._scrollEl.clientWidth;
         if (w > 0 && Math.abs(w - this._containerWidth) >= 0.5) {
           this._containerWidth = w;
@@ -1290,7 +1363,7 @@ class LyricsVirtualizer {
         // while hidden and not re-fired) and re-mount from the fresh rect.
         this._syncScrollRect();
         this._remeasureVisible();
-        this._onVirtualizerChange(v);
+        this._onVirtualizerChange(expected);
       });
     };
     document.addEventListener("visibilitychange", _handleVisibilityRestore);
@@ -1341,6 +1414,7 @@ class LyricsVirtualizer {
   // wrapper rescans the page once per mutation delivery, so mounting in a later
   // microtask would cost a second full scan.
   private _flushQueuedChange(v: Virtualizer<HTMLElement, HTMLElement>): void {
+    if (v !== this._virtualizer) return;
     if (!this._changeQueued) return;
     this._changeQueued = false;
     this._onVirtualizerChange(v);
@@ -1358,7 +1432,8 @@ class LyricsVirtualizer {
   ): void {
     const measure = (wrapper: HTMLElement) => {
       if (!force) v.measureElement(wrapper);
-      else if (wrapper.isConnected) v.resizeItem(Number(wrapper.dataset.index), this._measureHeight(wrapper));
+      else if (wrapper.isConnected)
+        v.resizeItem(Number(wrapper.dataset.index), this._measureHeight(wrapper));
     };
     if (this._inOnChange) {
       for (const wrapper of wrappers) measure(wrapper);
@@ -1570,10 +1645,11 @@ class LyricsVirtualizer {
   // Additive, so a glide started mid-glide stacks instead of jumping.
   private _glideTrailing(delta: number): void {
     for (const el of this._trailingElements()) {
-      el.animate(
-        [{ transform: `translateY(${-delta}px)` }, { transform: "translateY(0)" }],
-        { duration: LAYOUT_GLIDE_MS, easing: LAYOUT_GLIDE_EASING, composite: "add" }
-      );
+      el.animate([{ transform: `translateY(${-delta}px)` }, { transform: "translateY(0)" }], {
+        duration: LAYOUT_GLIDE_MS,
+        easing: LAYOUT_GLIDE_EASING,
+        composite: "add",
+      });
     }
   }
 
@@ -1630,7 +1706,10 @@ class LyricsVirtualizer {
     const step = scrollStep(scrollEl);
     const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
     const clamped = Math.min(Math.max(position, 0), maxScroll);
-    const whole = Math.min(Math.round(clamped / step) * step, Math.floor(maxScroll / step + 1e-6) * step);
+    const whole = Math.min(
+      Math.round(clamped / step) * step,
+      Math.floor(maxScroll / step + 1e-6) * step
+    );
     if (Math.abs(scrollEl.scrollTop - whole) > step / 2) {
       scrollEl.scrollTo({ top: whole, behavior: "instant" });
       // A programmatic write may not dispatch 'scroll'; keep the window in step.
@@ -1926,9 +2005,10 @@ class LyricsVirtualizer {
 
     const animating = this._smoothRAF !== null;
     // Where the list visually is right now, sub-pixel remainder included.
-    const current = animating && this._smoothSpring
-      ? scrollEl.scrollTop + this._smoothFraction
-      : scrollEl.scrollTop;
+    const current =
+      animating && this._smoothSpring
+        ? scrollEl.scrollTop + this._smoothFraction
+        : scrollEl.scrollTop;
 
     if (!this._smoothSpring) {
       this._smoothSpring = new Spring(current, SMOOTH_SCROLL_FREQUENCY, SMOOTH_SCROLL_DAMPING);
@@ -2094,7 +2174,9 @@ class LyricsVirtualizer {
     // advances by twice that interval: the glide resumes from where it was shown
     // instead of leaping to where it would have been, which is the jump people see.
     const raw =
-      this._smoothLastTs === null ? 1 / 60 : Math.min((ts - this._smoothLastTs) / 1000, SMOOTH_SCROLL_MAX_ELAPSED);
+      this._smoothLastTs === null
+        ? 1 / 60
+        : Math.min((ts - this._smoothLastTs) / 1000, SMOOTH_SCROLL_MAX_ELAPSED);
     this._smoothLastTs = ts;
     const usual = this._smoothFrameAvg ?? raw;
     let elapsed = Math.min(raw, Math.max(usual * 2, 1 / 60));
@@ -2323,10 +2405,7 @@ class LyricsVirtualizer {
     // If something else moved the scroll between our last set and this retry
     // (user scroll, another scrollTo call, etc), abandon the retry chain so we
     // don't fight whoever took over.
-    if (
-      expectedScrollTop !== null &&
-      Math.abs(scrollEl.scrollTop - expectedScrollTop) > 2
-    ) {
+    if (expectedScrollTop !== null && Math.abs(scrollEl.scrollTop - expectedScrollTop) > 2) {
       virtualizerLogger.debug("Aborting scrollToIndex retry: external scroll detected", {
         expectedScrollTop,
         actualScrollTop: scrollEl.scrollTop,
@@ -2465,9 +2544,7 @@ class LyricsVirtualizer {
           return;
         }
 
-        const fresh = v.measurementsCache[index] as
-          | { start: number; size: number }
-          | undefined;
+        const fresh = v.measurementsCache[index] as { start: number; size: number } | undefined;
         // Did the cache move item N's position/size since we read it? Newly-mounted
         // items above N can shift its `start` even if N itself wasn't measured.
         const drift = fresh
@@ -2510,17 +2587,31 @@ class LyricsVirtualizer {
       cancelAnimationFrame(this._scrollVerifyRAF);
       this._scrollVerifyRAF = null;
     }
+    if (this._resizeRAF !== null) {
+      cancelAnimationFrame(this._resizeRAF);
+      this._resizeRAF = null;
+    }
+    if (this._scrollEndTimer !== null) {
+      clearTimeout(this._scrollEndTimer);
+      this._scrollEndTimer = null;
+    }
+    this._cancelGapFontVerify?.();
+    this._cancelGapFontVerify = null;
     // Torn down anyway; no point re-rendering the window on the way out.
     this._glideHold = null;
     this._stopSmoothScroll();
     this._stopCascade();
     this._trailingOffset = 0;
     this._trailingCache = null;
+    this._trailingObserver?.disconnect();
     this._trailingObserver = null;
     this._lastTotalSize = 0;
     this._gapFontPx = 0;
     this._smoothSpring = null;
     this._layoutGlideBlockedUntil = 0;
+    this._inOnChange = false;
+    this._onChangePending = false;
+    this._changeQueued = false;
     // Reset convergence so the next virtualizer instance doesn't inherit a stale `true`
     // (the hook would then refuse every adjustment for the new instance).
     this._converging = false;
@@ -2535,11 +2626,12 @@ class LyricsVirtualizer {
     this._widthObserver = null;
     this._containerWidth = 0;
     this._containerHeight = 0;
+    this._containerOffset = -1;
     this._classObserver = null;
     this._spacer = null;
 
     try {
-      (this._virtualizer as any)._cleanup?.();
+      (this._virtualizer as any)?._cleanup?.();
     } catch {
       // Ignore — method is private / may not exist in all versions.
     }

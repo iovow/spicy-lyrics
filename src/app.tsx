@@ -489,6 +489,8 @@ async function main() {
     let cancelNpvSync: PostPaintCancel | null = null;
     let npvHasContentSidebar: Element | null = null;
     let npvPanelAside: Element | null = null;
+    let npvScrolledRoot: Element | null = null;
+    let npvScrolledViewport: Element | null = null;
     let npvCoverMutationObserver: MutationObserver | null = null;
     let cachedNpvCoverScope: Element | null = null;
     let cachedNpvCoverTrackUri: string | null = null;
@@ -757,13 +759,23 @@ async function main() {
       }
 
       const root = scope?.querySelector("[data-npv-root]");
-      if (!root) return;
+      if (!root) {
+        npvScrolledRoot = null;
+        npvScrolledViewport = null;
+        return;
+      }
       const viewport = root.querySelector(
         ":scope > [data-overlayscrollbars] [data-overlayscrollbars-viewport]"
       );
-      const scrolled = (viewport?.scrollTop ?? 0) > 0;
-      if (root.hasAttribute("data-sl-npv-scrolled") !== scrolled) {
-        root.toggleAttribute("data-sl-npv-scrolled", scrolled);
+      // Read scrollTop only when attaching to a new root/viewport pair; passive
+      // scroll events (markNPVScrolled) keep data-sl-npv-scrolled current thereafter.
+      if (root !== npvScrolledRoot || viewport !== npvScrolledViewport) {
+        npvScrolledRoot = root;
+        npvScrolledViewport = viewport;
+        const scrolled = (viewport?.scrollTop ?? 0) > 0;
+        if (root.hasAttribute("data-sl-npv-scrolled") !== scrolled) {
+          root.toggleAttribute("data-sl-npv-scrolled", scrolled);
+        }
       }
       const hasCanvas = Boolean(root.querySelector("[data-canvas-surface]"));
       if (root.hasAttribute("data-sl-npv-canvas") !== hasCanvas) {
@@ -810,6 +822,8 @@ async function main() {
       nowPlayingBarObserver?.disconnect();
       nowPlayingBarObservedRoot?.removeEventListener("scroll", markNPVScrolled, true);
       resetNpvCoverCache();
+      npvScrolledRoot = null;
+      npvScrolledViewport = null;
       nowPlayingBarObservedRoot = sidebar;
       // Scroll doesn't bubble; capturing on the sidebar survives Spotify swapping the panel.
       sidebar.addEventListener("scroll", markNPVScrolled, { capture: true, passive: true });
@@ -929,12 +943,16 @@ async function main() {
 
       if (cinemaViewExists && !cinemaViewActive) {
         cinemaViewActive = true;
+        npvScrolledRoot = null;
+        npvScrolledViewport = null;
         CleanupNowBarDynamicBgLets();
         return;
       }
 
       if (!cinemaViewExists && cinemaViewActive) {
         cinemaViewActive = false;
+        npvScrolledRoot = null;
+        npvScrolledViewport = null;
         // Restore NPV dynamic background after leaving cinema view.
         scheduleNowPlayingBarDynamicBackgroundApply();
       }
@@ -1003,6 +1021,8 @@ async function main() {
     let syncPositionNow: (() => void) | null = null;
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) return;
+      npvScrolledRoot = null;
+      npvScrolledViewport = null;
       syncThemeCompatClasses();
       scheduleNpvPostPaintSync();
       scheduleNowPlayingBarDynamicBackgroundApply();
@@ -1081,11 +1101,17 @@ async function main() {
     scheduleNowPlayingBarDynamicBackgroundApply();
 
     Global.Event.listen("fullscreen:open", () => {
-      if (sidebarCoveredByPage()) resetNpvCoverCache();
+      if (sidebarCoveredByPage()) {
+        resetNpvCoverCache();
+        npvScrolledRoot = null;
+        npvScrolledViewport = null;
+      }
       CleanupNowBarDynamicBgLets();
     });
 
     Global.Event.listen("fullscreen:exit", () => {
+      npvScrolledRoot = null;
+      npvScrolledViewport = null;
       scheduleNowPlayingBarDynamicBackgroundApply();
     });
 

@@ -20,6 +20,7 @@ import {
   $hideNpvLyricsWhenUnavailable,
 } from "../../utils/stores.ts";
 import { SpotifyPlayer } from "../Global/SpotifyPlayer.ts";
+import { onSongChangeScheduled } from "../../utils/songChangeScheduler.ts";
 import Logger from "../../utils/Logger.ts";
 
 const cardLogger = new Logger("NPV Lyrics");
@@ -775,9 +776,6 @@ export function initNPVLyrics(): void {
     "fullscreen:open",
     "fullscreen:exit",
     "platform:history",
-    // A new track invalidates any "no lyrics" hide — re-render and let the
-    // freshly opened page fetch decide whether it stays.
-    "playback:songchange",
   ]) {
     const id = Global.Event.listen(name, () => {
       scheduleEvaluate();
@@ -786,6 +784,15 @@ export function initNPVLyrics(): void {
       Global.Event.unListen(id);
     });
   }
+  // Share the centralized rapid-skip debounce so song changes do not trigger a
+  // competing 100 ms evaluate timer mid-burst.
+  watcherMaid.Give(onSongChangeScheduled(() => scheduleEvaluate()));
+  watcherMaid.Give(() => {
+    if (evaluateTimer !== null) {
+      clearTimeout(evaluateTimer);
+      evaluateTimer = null;
+    }
+  });
 
   watcherMaid.Give($npvLyricsOpen.listen(() => scheduleEvaluate()));
   watcherMaid.Give($npvLyricsExpanded.listen(() => scheduleEvaluate()));

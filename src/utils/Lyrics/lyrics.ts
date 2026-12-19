@@ -346,15 +346,15 @@ export function removeLinesEvListener() {
   if (!LinesEvListenerExists) return;
   LinesEvListenerExists = false;
 
-  const el = PageContainer?.querySelector<HTMLElement>(".LyricsContainer .LyricsContent");
-  if (!el) return;
-
-  el.removeEventListener("click", LinesEvListener);
-
   if (LinesEvListenerMaid) {
     LinesEvListenerMaid.Destroy();
     LinesEvListenerMaid = null;
   }
+
+  const el = PageContainer?.querySelector<HTMLElement>(".LyricsContainer .LyricsContent");
+  if (!el) return;
+
+  el.removeEventListener("click", LinesEvListener);
 }
 
 export let isRomanized = $romanization.get();

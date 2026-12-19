@@ -24,7 +24,9 @@ export function PlayingAlbumId(): string | null {
 }
 
 function nextAlbumId(): string | null {
-  return albumIdOf((Spicetify?.Player?.data as { nextItems?: PlayerItem[] } | undefined)?.nextItems?.[0]);
+  return albumIdOf(
+    (Spicetify?.Player?.data as { nextItems?: PlayerItem[] } | undefined)?.nextItems?.[0]
+  );
 }
 
 function albumIdOf(item: PlayerItem | undefined): string | null {
@@ -36,12 +38,56 @@ function albumIdOf(item: PlayerItem | undefined): string | null {
 }
 
 // album id → UPC (14 digits) or null when the album has none. Kept for the session.
+const UPC_CACHE_MAX = 256;
+const MISS_UNTIL_MAX = 256;
+const AVAILABLE_UPCS_MAX = 256;
+const UNKNOWN_UNTIL_MAX = 256;
+
 const upcCache = new Map<string, string | null>();
 const upcPending = new Map<string, Promise<string | null>>();
 // UPC → time until which it is treated as having no video.
 const missUntil = new Map<string, number>();
 // UPCs whose video has loaded this session.
 const availableUpcs = new Set<string>();
+
+function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function setBoundedTtlMap(
+  map: Map<string, number>,
+  key: string,
+  expiresAt: number,
+  max: number,
+  now = Date.now()
+): void {
+  for (const [entryKey, until] of map) {
+    if (until <= now) map.delete(entryKey);
+  }
+  setBoundedMap(map, key, expiresAt, max);
+}
+
+function pruneExpiredTtlMap(map: Map<string, number>, now = Date.now()): void {
+  for (const [entryKey, until] of map) {
+    if (until <= now) map.delete(entryKey);
+  }
+}
+
+function addBoundedSet(set: Set<string>, value: string, max: number): void {
+  set.delete(value);
+  set.add(value);
+  while (set.size > max) {
+    const oldest = set.values().next().value;
+    if (oldest === undefined) break;
+    set.delete(oldest);
+  }
+}
 
 function normalizeUpc(raw: unknown): string | null {
   if (typeof raw !== "string" || !/^\d{8,14}$/.test(raw)) return null;
@@ -50,11 +96,18 @@ function normalizeUpc(raw: unknown): string | null {
 
 /** undefined until the metadata has given a definite answer. */
 export function KnownAlbumUpc(albumId: string): string | null | undefined {
-  return upcCache.get(albumId);
+  if (!upcCache.has(albumId)) return undefined;
+  const value = upcCache.get(albumId);
+  setBoundedMap(upcCache, albumId, value ?? null, UPC_CACHE_MAX);
+  return value;
 }
 
 export function GetAlbumUpc(albumId: string): Promise<string | null> {
-  if (upcCache.has(albumId)) return Promise.resolve(upcCache.get(albumId) ?? null);
+  if (upcCache.has(albumId)) {
+    const cached = upcCache.get(albumId) ?? null;
+    setBoundedMap(upcCache, albumId, cached, UPC_CACHE_MAX);
+    return Promise.resolve(cached);
+  }
   const pending = upcPending.get(albumId);
   if (pending) return pending;
 
@@ -66,14 +119,14 @@ export function GetAlbumUpc(albumId: string): Promise<string | null> {
       });
       // Only a definite answer is cached; anything else is asked again next time.
       if (res.status === 404) {
-        upcCache.set(albumId, null);
+        setBoundedMap(upcCache, albumId, null, UPC_CACHE_MAX);
         return null;
       }
       if (!res.ok) return null;
       const data = (await res.json()) as { external_id?: { type?: string; id?: string }[] };
       const entry = data.external_id?.find((e) => e?.type?.toLowerCase() === "upc");
       const upc = normalizeUpc(entry?.id);
-      upcCache.set(albumId, upc);
+      setBoundedMap(upcCache, albumId, upc, UPC_CACHE_MAX);
       return upc;
     } catch {
       return null;
@@ -139,10 +192,11 @@ async function signArtworkUrl(upc: string): Promise<string | null> {
 }
 
 export function IsMissed(upc: string): boolean {
+  const now = Date.now();
   const until = missUntil.get(upc);
   if (until === undefined) return false;
-  if (Date.now() < until) return true;
-  missUntil.delete(upc);
+  if (now < until) return true;
+  pruneExpiredTtlMap(missUntil, now);
   return false;
 }
 
@@ -150,12 +204,19 @@ export function IsMissed(upc: string): boolean {
 export function MarkMissed(upc: string, notify = true) {
   availableUpcs.delete(upc);
   signedUrls.delete(upc);
-  missUntil.set(upc, Date.now() + getRemoteConfig().animatedArtwork.missTtlMs);
+  const now = Date.now();
+  setBoundedTtlMap(
+    missUntil,
+    upc,
+    now + getRemoteConfig().animatedArtwork.missTtlMs,
+    MISS_UNTIL_MAX,
+    now
+  );
   if (notify) Global.Event.evoke("motion-artwork:verdict", upc);
 }
 
 export function MarkAvailable(upc: string) {
-  availableUpcs.add(upc);
+  addBoundedSet(availableUpcs, upc, AVAILABLE_UPCS_MAX);
 }
 
 // Does this album have a video? Asked when that decides Canvas Stage vs. cover
@@ -174,10 +235,15 @@ export function RequestMotionVerdict(albumId: string): MotionVerdict {
     if (availableUpcs.has(upc)) return "available";
   }
   if (checking.has(albumId)) return "pending";
+  const now = Date.now();
   const until = unknownUntil.get(albumId);
-  if (until !== undefined && Date.now() < until) return "unknown";
-  unknownUntil.delete(albumId);
-  void check(albumId, getRemoteConfig().animatedArtwork.checkDelayMs, () => PlayingAlbumId() === albumId);
+  if (until !== undefined && now < until) return "unknown";
+  if (until !== undefined) pruneExpiredTtlMap(unknownUntil, now);
+  void check(
+    albumId,
+    getRemoteConfig().animatedArtwork.checkDelayMs,
+    () => PlayingAlbumId() === albumId
+  );
   return "pending";
 }
 
@@ -206,7 +272,14 @@ function probe(url: string): Promise<boolean | null> {
 async function check(albumId: string, delayMs: number, wanted: () => boolean, prefetch = false) {
   checking.add(albumId);
   const unknown = () => {
-    unknownUntil.set(albumId, Date.now() + getRemoteConfig().animatedArtwork.signRetryMs);
+    const now = Date.now();
+    setBoundedTtlMap(
+      unknownUntil,
+      albumId,
+      now + getRemoteConfig().animatedArtwork.signRetryMs,
+      UNKNOWN_UNTIL_MAX,
+      now
+    );
   };
   try {
     await new Promise((resolve) => setTimeout(resolve, delayMs));
@@ -218,7 +291,7 @@ async function check(albumId: string, delayMs: number, wanted: () => boolean, pr
     if (!signed) return unknown();
     const result = await probe(signed.url);
     if (result === true) {
-      availableUpcs.add(upc);
+      addBoundedSet(availableUpcs, upc, AVAILABLE_UPCS_MAX);
     } else if (result === false) {
       MarkMissed(upc, false);
     } else {
@@ -228,7 +301,8 @@ async function check(albumId: string, delayMs: number, wanted: () => boolean, pr
     checking.delete(albumId);
     // Each verdict restarts the stage's load, so a prefetch announces only once its album plays.
     // A playing-album check always does: after a relink flip that's what refreshes the stage.
-    if (!prefetch || PlayingAlbumId() === albumId) Global.Event.evoke("motion-artwork:verdict", albumId);
+    if (!prefetch || PlayingAlbumId() === albumId)
+      Global.Event.evoke("motion-artwork:verdict", albumId);
   }
 }
 
@@ -244,13 +318,26 @@ export function PrefetchNextMotionArtwork() {
     prefetchTimer = null;
     if (prefetching) return PrefetchNextMotionArtwork();
     const albumId = nextAlbumId();
-    if (!albumId || albumId === PlayingAlbumId() || checking.has(albumId) || !IsMotionArtworkEnabled()) return;
+    if (
+      !albumId ||
+      albumId === PlayingAlbumId() ||
+      checking.has(albumId) ||
+      !IsMotionArtworkEnabled()
+    )
+      return;
     const upc = upcCache.get(albumId);
     if (upc === null || (upc && (IsMissed(upc) || availableUpcs.has(upc)))) return;
+    const now = Date.now();
     const until = unknownUntil.get(albumId);
-    if (until !== undefined && Date.now() < until) return;
+    if (until !== undefined && now < until) return;
+    if (until !== undefined) pruneExpiredTtlMap(unknownUntil, now);
     prefetching = true;
-    void check(albumId, 0, () => nextAlbumId() === albumId || PlayingAlbumId() === albumId, true).finally(() => {
+    void check(
+      albumId,
+      0,
+      () => nextAlbumId() === albumId || PlayingAlbumId() === albumId,
+      true
+    ).finally(() => {
       prefetching = false;
     });
   }, getRemoteConfig().animatedArtwork.prefetchDelayMs);

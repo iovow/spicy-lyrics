@@ -20,12 +20,24 @@ const AnswerStore = GetExpireStore<boolean>("SpicyLyrics_Pebbles", 2, {
   },
 });
 
+const WINTER_ANSWERS_MAX = 256;
+const ASKED_TRACKS_MAX = 512;
+
 /** Answers known this session, by track id. */
 export const $winterAnswers = atom<ReadonlyMap<string, boolean>>(new Map());
 
 function remember(id: string, hit: boolean) {
-  if ($winterAnswers.get().get(id) === hit) return;
-  $winterAnswers.set(new Map($winterAnswers.get()).set(id, hit));
+  const current = $winterAnswers.get();
+  if (current.get(id) === hit) return;
+  const next = new Map(current);
+  next.delete(id);
+  next.set(id, hit);
+  while (next.size > WINTER_ANSWERS_MAX) {
+    const oldest = next.keys().next().value;
+    if (oldest === undefined) break;
+    next.delete(oldest);
+  }
+  $winterAnswers.set(next);
 }
 
 // "none" also covers the remote config being off.
@@ -45,10 +57,20 @@ export const IsOnWinterList = (id: string) => $winterAnswers.get().get(id) === t
 // Tracks already asked about this session, answered or not: a failed ask isn't repeated on its own.
 const asked = new Set<string>();
 
+function markAsked(trackId: string) {
+  asked.delete(trackId);
+  asked.add(trackId);
+  while (asked.size > ASKED_TRACKS_MAX) {
+    const oldest = asked.values().next().value;
+    if (oldest === undefined) break;
+    asked.delete(oldest);
+  }
+}
+
 /** The query to send with this track's lyrics query, or null when its answer is already kept. */
 export async function GetWinterTrackQuery(trackId: string): Promise<Query | null> {
   if (!wanted() || (await load(trackId)) !== undefined) return null;
-  asked.add(trackId);
+  markAsked(trackId);
   return { operation: "pebbles", variables: { id: trackId } };
 }
 

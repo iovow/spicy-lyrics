@@ -17,8 +17,6 @@ export function syncThemeCompatClasses() {
 function onMarketplaceUserCssDetected(userCssText: string | null) {
   // A Marketplace theme can load or change after the page opened.
   syncThemeCompatClasses();
-  syncStockPlaybarClass();
-
   if (
     userCssText?.includes(
       `*:not([style*="lyric" i] *, [class*="lyric" i], .main-entityHeader-title)`
@@ -29,10 +27,12 @@ function onMarketplaceUserCssDetected(userCssText: string | null) {
     userCssText?.includes("/* check out a cool project: https://github.com/Rigellute/spotify-tui")
   ) {
     document.body.classList.add("sltm__ThemeMatch__textdt");
+    syncStockPlaybarClass(0, true);
     return;
   }
 
   document.body.classList.remove("sltm__ThemeMatch__textdt");
+  syncStockPlaybarClass(0, true);
 }
 
 export function watchMarketplaceUserCss(): () => void {
@@ -202,19 +202,30 @@ export function setStockPlaybarPage(page: HTMLElement | null) {
 let playbarObserver: MutationObserver | null = null;
 let observedBar: HTMLElement | null = null;
 let observedElapsed: HTMLElement | null = null;
+let cachedPlaybarState: {
+  bar: HTMLElement;
+  elapsed: HTMLElement | null;
+  textdt: boolean;
+} | null = null;
 let cancelPlaybarSync: PostPaintCancel | null = null;
 
-const stopWatchingPlaybar = () => {
+export const stopWatchingPlaybar = () => {
   cancelPlaybarSync?.();
   cancelPlaybarSync = null;
   playbarObserver?.disconnect();
   playbarObserver = null;
   observedBar = null;
   observedElapsed = null;
+  cachedPlaybarState = null;
 };
 
 const watchPlaybar = (bar: HTMLElement | null) => {
-  stopWatchingPlaybar();
+  playbarObserver?.disconnect();
+  playbarObserver = null;
+  cancelPlaybarSync?.();
+  cancelPlaybarSync = null;
+  observedBar = null;
+  observedElapsed = null;
   if (!bar) return;
   const root =
     bar.closest<HTMLElement>('.Root__now-playing-bar, [data-testid="now-playing-bar"]') ??
@@ -230,7 +241,7 @@ const watchPlaybar = (bar: HTMLElement | null) => {
       if (!stockPlaybarPage?.isConnected) return;
       const current = getPlaybar();
       if (current === observedBar && (current && getElapsed(current)) === observedElapsed) return;
-      syncStockPlaybarClass();
+      syncStockPlaybarClass(0, true);
     });
   });
   playbarObserver.observe(root, { childList: true, subtree: true });
@@ -246,22 +257,39 @@ const clearStockPlaybarClasses = () => {
 
 // The class comes off before measuring so the reading is the theme's layout,
 // not ours; it goes back on in the same task, so nothing paints in between.
-export function syncStockPlaybarClass(tries = 0) {
+export function syncStockPlaybarClass(tries = 0, force = false) {
   clearTimeout(pendingPlaybarSync);
-  stopWatchingPlaybar();
   if (!stockPlaybarPage?.isConnected) {
+    stopWatchingPlaybar();
     clearStockPlaybarClasses();
     return;
   }
-  clearStockPlaybarClasses();
   const bar = getPlaybar();
-  if ((!bar || !getElapsed(bar)) && tries < PLAYBAR_WAIT_MAX_TRIES) {
+  const elapsed = bar ? getElapsed(bar) : null;
+  if ((!bar || !elapsed) && tries < PLAYBAR_WAIT_MAX_TRIES) {
+    stopWatchingPlaybar();
+    clearStockPlaybarClasses();
     pendingPlaybarSync = setTimeout(
-      () => syncStockPlaybarClass(tries + 1),
+      () => syncStockPlaybarClass(tries + 1, force),
       PLAYBAR_WAIT_INTERVAL_MS
     );
     return;
   }
+  const textdt = document.body.classList.contains("sltm__ThemeMatch__textdt");
+  if (
+    !force &&
+    bar &&
+    cachedPlaybarState &&
+    cachedPlaybarState.bar === bar &&
+    cachedPlaybarState.bar.isConnected &&
+    cachedPlaybarState.elapsed === elapsed &&
+    cachedPlaybarState.textdt === textdt &&
+    playbarObserver
+  ) {
+    return;
+  }
+  stopWatchingPlaybar();
+  clearStockPlaybarClasses();
   const stock = isStockPlaybar();
   if (stock) document.body.classList.add(STOCK_PLAYBAR_CLASS);
   if (stock && bar) {
@@ -272,10 +300,24 @@ export function syncStockPlaybarClass(tries = 0) {
       document.body.classList.add(PLAYBAR_PADDED_CLASS);
     }
   }
+  if (bar) {
+    cachedPlaybarState = { bar, elapsed, textdt };
+  }
   watchPlaybar(bar);
+}
+
+let stopMarketplaceWatch: (() => void) | null = null;
+
+export function stopThemeMatcher() {
+  stopMarketplaceWatch?.();
+  stopMarketplaceWatch = null;
+  clearTimeout(pendingPlaybarSync);
+  pendingPlaybarSync = undefined;
+  stopWatchingPlaybar();
 }
 
 export async function runThemeMatcher() {
   syncThemeCompatClasses();
-  watchMarketplaceUserCss();
+  if (stopMarketplaceWatch) return;
+  stopMarketplaceWatch = watchMarketplaceUserCss();
 }

@@ -26,6 +26,7 @@ const CreateLyricsContainer = (): LyricsContainerReturnObject => {
   // like the NPV card's open/close morph) stacked several SimpleBar
   // recalculate() calls — each a forced layout — onto the same frame.
   let resizeRAF: number | null = null;
+  let observedParent: HTMLElement | null = null;
 
   const Resize = () => {
     if (resizeRAF !== null) return;
@@ -45,7 +46,10 @@ const CreateLyricsContainer = (): LyricsContainerReturnObject => {
       cancelAnimationFrame(resizeRAF);
       resizeRAF = null;
     }
-    ResizeListener.unobserve(Container.parentElement as HTMLElement);
+    if (observedParent) {
+      ResizeListener.unobserve(observedParent);
+      observedParent = null;
+    }
     ResizeListener.disconnect();
     Container.remove();
     LyricsContainerInstances.delete(currentIndex);
@@ -56,7 +60,15 @@ const CreateLyricsContainer = (): LyricsContainerReturnObject => {
     ResizeListener,
     Append: (AppendTo: HTMLElement) => {
       AppendTo.appendChild(Container);
-      ResizeListener.observe(Container.parentElement as HTMLElement);
+      const nextParent = Container.parentElement;
+      if (observedParent && observedParent !== nextParent) {
+        ResizeListener.unobserve(observedParent);
+        observedParent = null;
+      }
+      if (nextParent && observedParent !== nextParent) {
+        observedParent = nextParent;
+        ResizeListener.observe(nextParent);
+      }
     },
     Remove,
     Resize,

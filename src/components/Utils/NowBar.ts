@@ -539,6 +539,8 @@ function OpenNowBar(skipSaving: boolean = false) {
 
         const SliderBar = TimelineElem.querySelector<HTMLElement>(".SliderBar");
         if (!SliderBar) {
+          songProgressBar.Destroy();
+          ActiveSongProgressBarInstance_Map.clear();
           nowBarLogger.error("Could not find SliderBar element");
           return null;
         }
@@ -630,7 +632,15 @@ function OpenNowBar(skipSaving: boolean = false) {
         // until the pointer next crossed the main window.
         let dragDoc: Document = document;
 
+        const detachTimelineDragListeners = () => {
+          dragDoc.removeEventListener("mousemove", handleDragMove);
+          dragDoc.removeEventListener("touchmove", handleDragMove);
+          dragDoc.removeEventListener("mouseup", handleDragEnd);
+          dragDoc.removeEventListener("touchend", handleDragEnd);
+        };
+
         const handleDragStart = (event: MouseEvent | TouchEvent) => {
+          detachTimelineDragListeners();
           isDragging = true;
           dragDoc = SliderBar.ownerDocument ?? document;
           // .Dragging keeps the bar thickened and turns off the fill's eased glide
@@ -702,11 +712,7 @@ function OpenNowBar(skipSaving: boolean = false) {
           dragDoc.body.style.userSelect = ""; // Restore text selection
           if (!isHovering) scrubPreview.Hide();
 
-          // Remove the event listeners
-          dragDoc.removeEventListener("mousemove", handleDragMove);
-          dragDoc.removeEventListener("touchmove", handleDragMove);
-          dragDoc.removeEventListener("mouseup", handleDragEnd);
-          dragDoc.removeEventListener("touchend", handleDragEnd);
+          detachTimelineDragListeners();
 
           // Get the final position
           let clientX: number;
@@ -762,10 +768,7 @@ function OpenNowBar(skipSaving: boolean = false) {
           SliderBar.removeEventListener("pointerleave", handleHoverLeave);
           SliderBar.removeEventListener("mousedown", handleDragStart);
           SliderBar.removeEventListener("touchstart", handleDragStart);
-          dragDoc.removeEventListener("mousemove", handleDragMove);
-          dragDoc.removeEventListener("touchmove", handleDragMove);
-          dragDoc.removeEventListener("mouseup", handleDragEnd);
-          dragDoc.removeEventListener("touchend", handleDragEnd);
+          detachTimelineDragListeners();
           if (isDragging) {
             isDragging = false;
             SliderBar.classList.remove("Dragging");
@@ -958,12 +961,21 @@ function OpenNowBar(skipSaving: boolean = false) {
         // Volume has no seek cost, so we commit live on every move instead of only
         // on release like the timeline does. A plain click is covered too — mousedown
         // starts the drag and immediately commits the position under the cursor.
+        const detachVolumeDragListeners = () => {
+          dragDoc.removeEventListener("mousemove", handleDragMove);
+          dragDoc.removeEventListener("touchmove", handleDragMove);
+          dragDoc.removeEventListener("mouseup", handleDragEnd);
+          dragDoc.removeEventListener("touchend", handleDragEnd);
+          dragDoc.removeEventListener("touchcancel", handleDragCancel);
+        };
+
         const handleDragStart = (event: MouseEvent | TouchEvent) => {
           if ("touches" in event) {
             lastTouchAt = performance.now();
           } else if (performance.now() - lastTouchAt < EMULATED_MOUSE_WINDOW_MS) {
             return;
           }
+          detachVolumeDragListeners();
           pendingIconTap = !!(event.target as HTMLElement | null)?.closest?.(".VolumeIcon");
           const press = pointFromEvent(event);
           pressX = press.clientX;
@@ -1005,11 +1017,7 @@ function OpenNowBar(skipSaving: boolean = false) {
           VolumeElement.classList.remove("Dragging");
           dragDoc.body.style.userSelect = "";
 
-          dragDoc.removeEventListener("mousemove", handleDragMove);
-          dragDoc.removeEventListener("touchmove", handleDragMove);
-          dragDoc.removeEventListener("mouseup", handleDragEnd);
-          dragDoc.removeEventListener("touchend", handleDragEnd);
-          dragDoc.removeEventListener("touchcancel", handleDragCancel);
+          detachVolumeDragListeners();
           if (!isHovering) scrubPreview.Hide();
         };
 
@@ -1255,6 +1263,8 @@ function CleanUpActiveComponents() {
   if (NowBarFullscreenMaid && !NowBarFullscreenMaid?.IsDestroyed()) {
     NowBarFullscreenMaid.Destroy();
   }
+  NowBarFullscreenMaid = null;
+  ActiveHeartMaid = null;
 
   // // console.log("Started CleanUpActiveComponents Process");
   if (ActivePlaybackControlsInstance) {
@@ -1648,6 +1658,7 @@ function UpdateNowBar(force = false) {
 
         setTimeout(async () => {
           // If another track update happened during the timeout, skip applying stale state
+          if (!MediaImageContainer.isConnected) return;
           const latestInnerToken = MediaImageContainer.getAttribute("data-update-token");
           if (latestInnerToken !== updateToken) return;
           fromImage!.style.backgroundImage = `url("${displayUrl}")`;
@@ -1658,6 +1669,7 @@ function UpdateNowBar(force = false) {
           fromImage!.classList.remove("MB_anim_fimg");
           await waitForTransitionEnd(fromImage!, "opacity", 950);
 
+          if (!MediaImageContainer.isConnected) return;
           const latestAfterFadeToken = MediaImageContainer.getAttribute("data-update-token");
           if (latestAfterFadeToken !== updateToken) return;
           toImage.classList.add("MB_hidden");
@@ -1684,7 +1696,7 @@ function UpdateNowBar(force = false) {
   const metadataToken = ++metadataUpdateToken;
 
   setTimeout(() => {
-    if (metadataToken !== metadataUpdateToken) return;
+    if (metadataToken !== metadataUpdateToken || !MetadataContainer.isConnected) return;
     const songName = SpotifyPlayer.GetName();
     if (SongNameSpan) {
       SongNameSpan.textContent = songName ?? "";
@@ -1746,7 +1758,7 @@ function UpdateNowBar(force = false) {
     SyncReleaseYear();
 
     setTimeout(() => {
-      if (metadataToken !== metadataUpdateToken) return;
+      if (metadataToken !== metadataUpdateToken || !MetadataContainer.isConnected) return;
       MetadataContainer.classList.remove("tr_VisuallyHidden");
     }, 80);
   }, 350);

@@ -460,6 +460,7 @@ export function Compactify(Element: HTMLElement | undefined = undefined) {
 // against a half torn-down page.
 async function DestroyPage() {
   cancelPendingPageMount();
+  clearRemeasureTimers();
   if (!PageView.IsOpened) return;
   pageLogger.debug("Destroying page");
   PageView.IsOpened = false;
@@ -527,7 +528,15 @@ export function syncPageMountedClass(root: HTMLElement | null): void {
 
 export let LyricsApplied = false;
 
+let remeasureTimers: ReturnType<typeof setTimeout>[] = [];
+
+function clearRemeasureTimers() {
+  for (const timer of remeasureTimers) clearTimeout(timer);
+  remeasureTimers = [];
+}
+
 Global.Event.listen("lyrics:not-apply", () => {
+  clearRemeasureTimers();
   CleanupScrollEvents();
   LyricsApplied = false;
   CleanUpIsByCommunity();
@@ -535,6 +544,7 @@ Global.Event.listen("lyrics:not-apply", () => {
 });
 
 Global.Event.listen("lyrics:apply", ({ Type }: { Type: string }) => {
+  clearRemeasureTimers();
   CleanupScrollEvents();
 
   if (!Type) return;
@@ -549,8 +559,10 @@ Global.Event.listen("lyrics:apply", ({ Type }: { Type: string }) => {
     LyricsApplied = true;
   }
 
-  setTimeout(() => triggerRemeasureLV(), 1000);
-  setTimeout(() => triggerRemeasureLV(), 1500);
+  remeasureTimers.push(
+    setTimeout(() => triggerRemeasureLV(), 1000),
+    setTimeout(() => triggerRemeasureLV(), 1500)
+  );
 });
 
 // Player Below the Cover stacks the view controls in a column beside the cover

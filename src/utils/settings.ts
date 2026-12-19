@@ -24,7 +24,15 @@ export function openSettingsPanel() {
   });
 }
 
-export function registerSettingsMenu(icon: string) {
+let activeSettingsMenuCleanup: (() => void) | null = null;
+
+export function unregisterSettingsMenu() {
+  activeSettingsMenuCleanup?.();
+  activeSettingsMenuCleanup = null;
+}
+
+export function registerSettingsMenu(icon: string): () => void {
+  if (activeSettingsMenuCleanup) return activeSettingsMenuCleanup;
   const name = "Spicy Lyrics Settings";
   const itemId = "SpicyLyricsSettingsMenuItem";
   const profileSelector = '[data-testid="user-widget-link"]';
@@ -40,10 +48,12 @@ export function registerSettingsMenu(icon: string) {
   // takes the whole menu down. There the entry is only injected into the DOM below;
   // Menu.Item is kept as the fallback if that injection fails.
   let menuItemRegistered = false;
+  let menuItemInstance: Spicetify.Menu.Item | null = null;
   const registerMenuItem = () => {
     if (menuItemRegistered) return;
     menuItemRegistered = true;
-    new Spicetify.Menu.Item(name, false, openSettingsPanel, icon).register();
+    menuItemInstance = new Spicetify.Menu.Item(name, false, openSettingsPanel, icon);
+    menuItemInstance.register();
   };
   const [major = 0, minor = 0, patch = 0] = Spicetify.Platform.version
     .split(".")
@@ -231,4 +241,21 @@ export function registerSettingsMenu(icon: string) {
   }
   syncProfileObserver();
   syncMenu();
+
+  const cleanup = () => {
+    bodyObserver.disconnect();
+    profileObserver?.disconnect();
+    profileObserver = null;
+    observedProfile = null;
+    for (const observer of portalObservers.values()) observer.disconnect();
+    portalObservers.clear();
+    document.querySelector(menuSelector)?.classList.remove("SpicyLyricsMenuHover");
+    document.getElementById(itemId)?.remove();
+    menuItemInstance?.deregister();
+    menuItemInstance = null;
+    menuItemRegistered = false;
+    if (activeSettingsMenuCleanup === cleanup) activeSettingsMenuCleanup = null;
+  };
+  activeSettingsMenuCleanup = cleanup;
+  return cleanup;
 }

@@ -1,7 +1,13 @@
 import "../../css/CanvasImmersive.css";
-import { $backgroundStyle, $motionArtworkOnStage, $motionArtworkPriority, $motionArtwork } from "../../utils/stores.ts";
+import {
+  $backgroundStyle,
+  $motionArtworkOnStage,
+  $motionArtworkPriority,
+  $motionArtwork,
+} from "../../utils/stores.ts";
 import { isExperimentEnabled, onExperimentChange } from "../../utils/experiments.ts";
 import { onAnimationFrame } from "../../utils/AnimationFrameLoop.ts";
+import { onSongChangeScheduled } from "../../utils/songChangeScheduler.ts";
 import Logger from "../../utils/Logger.ts";
 import { getRemoteConfig } from "../../utils/remoteConfig.ts";
 import Global from "../Global/Global.ts";
@@ -10,9 +16,23 @@ import { IsCardMode, PageContainer } from "../Pages/PageView.ts";
 import { IsPIP } from "../Utils/PopupLyrics.ts";
 import { IsCompactMode } from "../Utils/CompactMode.ts";
 import { SetSideSwapTransition } from "../Utils/NowBar.ts";
-import { getBackgroundStyle, PAGE_BACKGROUND_KEY, SetKawarpSuspended } from "./dynamicBackground.ts";
-import { AttachCanvasMedia, GetPlayingCanvasInfo, LoadCanvasMedia, type CanvasInfo } from "./CanvasVideo.ts";
-import { DecideArtworkPlacement, NeedsMotionVerdict, type MotionVerdict, type Placement } from "./ArtworkPlacement.ts";
+import {
+  getBackgroundStyle,
+  PAGE_BACKGROUND_KEY,
+  SetKawarpSuspended,
+} from "./dynamicBackground.ts";
+import {
+  AttachCanvasMedia,
+  GetPlayingCanvasInfo,
+  LoadCanvasMedia,
+  type CanvasInfo,
+} from "./CanvasVideo.ts";
+import {
+  DecideArtworkPlacement,
+  NeedsMotionVerdict,
+  type MotionVerdict,
+  type Placement,
+} from "./ArtworkPlacement.ts";
 import {
   ForgetArtworkUrl,
   GetArtworkUrl,
@@ -116,7 +136,8 @@ export function GetArtworkPlacement(): Placement {
     const albumId = PlayingAlbumId();
     const upc = albumId ? KnownAlbumUpc(albumId) : null;
     motion = albumId ? RequestMotionVerdict(albumId) : "none";
-    if (input.canvas && holdExpiredFor !== null && holdExpiredFor === playingTrackUri()) motion = "unknown";
+    if (input.canvas && holdExpiredFor !== null && holdExpiredFor === playingTrackUri())
+      motion = "unknown";
     else if (motion === "available" && upc && upc === failedMotionUpc) motion = "unknown";
   }
   const placement = DecideArtworkPlacement({ ...input, motion });
@@ -168,7 +189,11 @@ function onMotionFailed(upc: string) {
 // A pending layer keeps its element, so a newer Refresh may attach to the same video while this
 // one waits on the signer: a superseded attach leaves the element alone, and detach only clears a
 // source this attach set.
-async function attachMotion(video: HTMLVideoElement, upc: string, gen: number): Promise<(() => void) | null> {
+async function attachMotion(
+  video: HTMLVideoElement,
+  upc: string,
+  gen: number
+): Promise<(() => void) | null> {
   let source = await GetArtworkUrl(upc);
   if (gen !== generation) return () => {};
   if (!source) return null;
@@ -196,7 +221,7 @@ async function attachMotion(video: HTMLVideoElement, upc: string, gen: number): 
       video.currentTime = at;
       syncPlayback();
     },
-    { signal },
+    { signal }
   );
   setSource(source.url);
   return () => {
@@ -260,7 +285,7 @@ function MountOnPage(page: HTMLElement) {
   const ambient = document.createElement("canvas");
   ambient.className = "CanvasAmbient";
   ambient.width = AMBIENT_WIDTH;
-  ambient.height = Math.round(AMBIENT_WIDTH * 9 / 16);
+  ambient.height = Math.round((AMBIENT_WIDTH * 9) / 16);
   const ambientCtx = ambient.getContext("2d", { alpha: false });
   if (!ambientCtx) return;
   applyAmbientFilter(ambientCtx);
@@ -380,7 +405,7 @@ function scheduleRetry(fileId: string) {
 function resizeAmbient(m: Mount, contentBox: HTMLElement) {
   const { clientWidth: w, clientHeight: h } = contentBox;
   if (!w || !h) return;
-  const height = Math.max(1, Math.round(AMBIENT_WIDTH * h / w));
+  const height = Math.max(1, Math.round((AMBIENT_WIDTH * h) / w));
   if (m.ambient.height !== height) {
     // Resizing clears the canvas.
     m.ambient.height = height;
@@ -412,7 +437,9 @@ let dockGlides: Animation[] = [];
 // none in the other (Player Below the Cover), so the box's own edge would make the text step.
 function rowPlace(row: HTMLElement): { left: number; top: number; width: number } {
   const rect = row.getBoundingClientRect();
-  const track = row.matches(".SongName, .Artists") ? (row.firstElementChild as HTMLElement | null) : null;
+  const track = row.matches(".SongName, .Artists")
+    ? (row.firstElementChild as HTMLElement | null)
+    : null;
   const scale = rect.width / row.offsetWidth || 1;
   const view = row.ownerDocument.defaultView ?? window;
   const inset = track ? (parseFloat(view.getComputedStyle(track).paddingLeft) || 0) * scale : 0;
@@ -454,7 +481,7 @@ function toggleDockLayout(m: Mount, on: boolean) {
       row.animate([{ translate: `${tx + dx}px ${ty + dy}px` }, { translate: `${tx}px ${ty}px` }], {
         duration: DOCK_GLIDE_MS,
         easing: "cubic-bezier(0.77, 0, 0.175, 1)",
-      }),
+      })
     );
   });
 }
@@ -477,12 +504,15 @@ function playSwapLeg(
   layers: SwapLayer[],
   from: { opacity: number; x: number } | null,
   to: { opacity: number; x: number },
-  options: KeyframeAnimationOptions,
+  options: KeyframeAnimationOptions
 ): Animation[] {
   const starts = layers.map(({ el }) => {
     if (from) return { opacity: String(from.opacity), translate: `${from.x}px 0` };
     const style = getComputedStyle(el);
-    return { opacity: style.opacity, translate: style.translate === "none" ? "0 0" : style.translate };
+    return {
+      opacity: style.opacity,
+      translate: style.translate === "none" ? "0 0" : style.translate,
+    };
   });
   for (const animation of sideSwap?.animations ?? []) animation.cancel();
   return layers.map(({ el, fade, drift }, i) => {
@@ -524,11 +554,19 @@ function transitionSideSwap(applySwap: () => void, to: "left" | "right"): boolea
   if (sideSwap?.apply) {
     const swap = sideSwap;
     swap.apply = null;
-    swap.animations = playSwapLeg(layers, null, { opacity: 1, x: 0 }, {
-      duration: SWAP_IN_MS,
-      easing: "cubic-bezier(0.23, 1, 0.32, 1)",
-    });
-    swap.animations[0].finished.then(() => sideSwap === swap && finishSideSwap(), () => undefined);
+    swap.animations = playSwapLeg(
+      layers,
+      null,
+      { opacity: 1, x: 0 },
+      {
+        duration: SWAP_IN_MS,
+        easing: "cubic-bezier(0.23, 1, 0.32, 1)",
+      }
+    );
+    swap.animations[0].finished.then(
+      () => sideSwap === swap && finishSideSwap(),
+      () => undefined
+    );
     return true;
   }
 
@@ -537,23 +575,39 @@ function transitionSideSwap(applySwap: () => void, to: "left" | "right"): boolea
   const swap: SideSwap = { animations: sideSwap?.animations ?? [], apply: applySwap, nowBar };
   sideSwap = swap;
 
-  swap.animations = playSwapLeg(layers, null, { opacity: 0, x: drift }, {
-    duration: SWAP_OUT_MS,
-    easing: "cubic-bezier(0.4, 0, 1, 1)",
-    fill: "forwards",
-  });
-  swap.animations[0].finished.then(() => {
-    if (sideSwap !== swap || !swap.apply) return;
-    // Nothing is visible, so the NowBar lands on its new side at once instead of sliding across.
-    nowBar.style.transition = "none";
-    swap.apply();
-    swap.apply = null;
-    swap.animations = playSwapLeg(layers, { opacity: 0, x: -drift }, { opacity: 1, x: 0 }, {
-      duration: SWAP_IN_MS,
-      easing: "cubic-bezier(0.23, 1, 0.32, 1)",
-    });
-    swap.animations[0].finished.then(() => sideSwap === swap && finishSideSwap(), () => undefined);
-  }, () => undefined);
+  swap.animations = playSwapLeg(
+    layers,
+    null,
+    { opacity: 0, x: drift },
+    {
+      duration: SWAP_OUT_MS,
+      easing: "cubic-bezier(0.4, 0, 1, 1)",
+      fill: "forwards",
+    }
+  );
+  swap.animations[0].finished.then(
+    () => {
+      if (sideSwap !== swap || !swap.apply) return;
+      // Nothing is visible, so the NowBar lands on its new side at once instead of sliding across.
+      nowBar.style.transition = "none";
+      swap.apply();
+      swap.apply = null;
+      swap.animations = playSwapLeg(
+        layers,
+        { opacity: 0, x: -drift },
+        { opacity: 1, x: 0 },
+        {
+          duration: SWAP_IN_MS,
+          easing: "cubic-bezier(0.23, 1, 0.32, 1)",
+        }
+      );
+      swap.animations[0].finished.then(
+        () => sideSwap === swap && finishSideSwap(),
+        () => undefined
+      );
+    },
+    () => undefined
+  );
   return true;
 }
 
@@ -621,7 +675,8 @@ function deactivate() {
 }
 
 function waitForFrame(video: HTMLVideoElement): Promise<void> {
-  if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && !video.seeking) return Promise.resolve();
+  if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && !video.seeking)
+    return Promise.resolve();
   return new Promise((resolve) => {
     const done = () => {
       video.removeEventListener("loadeddata", check);
@@ -654,7 +709,8 @@ async function Refresh(isRetry = false) {
     }, FADE_MS);
     return;
   }
-  if (PageContainer && PageContainer !== mount?.page && !IsCardMode && !IsPIP) MountOnPage(PageContainer);
+  if (PageContainer && PageContainer !== mount?.page && !IsCardMode && !IsPIP)
+    MountOnPage(PageContainer);
   if (!mount) return;
 
   if (holdExpiredFor !== playingTrackUri()) holdExpiredFor = null;
@@ -752,7 +808,11 @@ onAnimationFrame((timestamp) => {
   if (!mount || !active) return;
   if (timestamp - lastAmbientDraw < AMBIENT_INTERVAL_MS) return;
   const video = mount.layers[mount.current].video;
-  if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || video.currentTime === lastAmbientTime) return;
+  if (
+    video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA ||
+    video.currentTime === lastAmbientTime
+  )
+    return;
   lastAmbientDraw = timestamp;
   lastAmbientTime = video.currentTime;
 
@@ -769,9 +829,24 @@ onAnimationFrame((timestamp) => {
   ambientPrimed = true;
 });
 
-Global.Event.listen("page:open", () => void Refresh());
-Global.Event.listen("page:destroy", Unmount);
-Global.Event.listen("playback:songchange", () => void Refresh());
+let needsRefreshOnVisible = false;
+Global.Event.listen("page:open", () => {
+  needsRefreshOnVisible = false;
+  void Refresh();
+});
+Global.Event.listen("page:destroy", () => {
+  needsRefreshOnVisible = false;
+  Unmount();
+});
+onSongChangeScheduled(() => {
+  if (!PageContainer) return;
+  if (PageContainer.ownerDocument.hidden) {
+    needsRefreshOnVisible = true;
+    return;
+  }
+  needsRefreshOnVisible = false;
+  void Refresh();
+});
 Global.Event.listen("playback:playpause", syncPlayback);
 // Moving the page into or out of fullscreen re-parents it, which can pause the videos, and
 // rebuilds the NowBar, which moves the square.
@@ -792,6 +867,14 @@ onExperimentChange((experiment) => {
 });
 $backgroundStyle.listen(() => void Refresh());
 Global.Event.listen("motion-artwork:verdict", () => void Refresh());
-for (const store of [$motionArtwork, $motionArtworkPriority, $motionArtworkOnStage]) store.listen(() => void Refresh());
+for (const store of [$motionArtwork, $motionArtworkPriority, $motionArtworkOnStage])
+  store.listen(() => void Refresh());
 SetSideSwapTransition(transitionSideSwap);
-document.addEventListener("visibilitychange", syncPlayback);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && needsRefreshOnVisible && PageContainer) {
+    needsRefreshOnVisible = false;
+    void Refresh();
+    return;
+  }
+  syncPlayback();
+});

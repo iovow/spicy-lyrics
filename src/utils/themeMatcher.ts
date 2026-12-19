@@ -1,19 +1,32 @@
+import { schedulePostPaint, type PostPaintCancel } from "./postPaint.ts";
+
 /* as of right now, this is super simple as i made this in a rush. might evolve, might not */
+
+export function syncThemeCompatClasses() {
+  if (typeof document === "undefined" || !document.body) return;
+  const hasStarryNight = Boolean(document.querySelector(".starrynight-bg-container"));
+  const hasGlassify = Boolean(document.querySelector(".glassify-bg .bg.animated"));
+  if (document.body.classList.contains("SpicyLyrics_HasStarryNightBG") !== hasStarryNight) {
+    document.body.classList.toggle("SpicyLyrics_HasStarryNightBG", hasStarryNight);
+  }
+  if (document.body.classList.contains("SpicyLyrics_HasGlassifyBG") !== hasGlassify) {
+    document.body.classList.toggle("SpicyLyrics_HasGlassifyBG", hasGlassify);
+  }
+}
 
 function onMarketplaceUserCssDetected(userCssText: string | null) {
   // A Marketplace theme can load or change after the page opened.
+  syncThemeCompatClasses();
   syncStockPlaybarClass();
 
   if (
     userCssText?.includes(
-      `*:not([style*="lyric" i] *, [class*="lyric" i], .main-entityHeader-title)`,
+      `*:not([style*="lyric" i] *, [class*="lyric" i], .main-entityHeader-title)`
     ) ||
     userCssText?.includes(
-      `---------------\nPLAYBACK BAR\n---------------\n*/\n/* playback progress bar moves smoothly */\n.x-progressBar-fillColor`,
+      `---------------\nPLAYBACK BAR\n---------------\n*/\n/* playback progress bar moves smoothly */\n.x-progressBar-fillColor`
     ) ||
-    userCssText?.includes(
-      "/* check out a cool project: https://github.com/Rigellute/spotify-tui",
-    )
+    userCssText?.includes("/* check out a cool project: https://github.com/Rigellute/spotify-tui")
   ) {
     document.body.classList.add("sltm__ThemeMatch__textdt");
     return;
@@ -28,8 +41,7 @@ export function watchMarketplaceUserCss(): () => void {
   let cssObserver: MutationObserver | null = null;
   let currentEl: Element | null = null;
 
-  const emit = (userCssText: string | null) =>
-    onMarketplaceUserCssDetected(userCssText);
+  const emit = (userCssText: string | null) => onMarketplaceUserCssDetected(userCssText);
 
   const getMarketplaceUserCssEl = () =>
     document.body?.querySelector(":scope > .marketplaceUserCSS") ?? null;
@@ -86,7 +98,8 @@ export function watchMarketplaceUserCss(): () => void {
   };
 
   const bodyObserver = new MutationObserver(sync);
-  bodyObserver.observe(document.body, { childList: true, subtree: true });
+  // .marketplaceUserCSS is strictly a direct child of document.body.
+  bodyObserver.observe(document.body, { childList: true });
 
   // Initial sync (handles already-present element)
   sync();
@@ -189,8 +202,11 @@ export function setStockPlaybarPage(page: HTMLElement | null) {
 let playbarObserver: MutationObserver | null = null;
 let observedBar: HTMLElement | null = null;
 let observedElapsed: HTMLElement | null = null;
+let cancelPlaybarSync: PostPaintCancel | null = null;
 
 const stopWatchingPlaybar = () => {
+  cancelPlaybarSync?.();
+  cancelPlaybarSync = null;
   playbarObserver?.disconnect();
   playbarObserver = null;
   observedBar = null;
@@ -207,12 +223,25 @@ const watchPlaybar = (bar: HTMLElement | null) => {
   observedBar = bar;
   observedElapsed = getElapsed(bar);
   playbarObserver = new MutationObserver(() => {
-    const current = getPlaybar();
-    if (current === observedBar && (current && getElapsed(current)) === observedElapsed) return;
-    syncStockPlaybarClass();
+    if (!stockPlaybarPage?.isConnected) return;
+    if (cancelPlaybarSync) return;
+    cancelPlaybarSync = schedulePostPaint(() => {
+      cancelPlaybarSync = null;
+      if (!stockPlaybarPage?.isConnected) return;
+      const current = getPlaybar();
+      if (current === observedBar && (current && getElapsed(current)) === observedElapsed) return;
+      syncStockPlaybarClass();
+    });
   });
   playbarObserver.observe(root, { childList: true, subtree: true });
   if (root.parentElement) playbarObserver.observe(root.parentElement, { childList: true });
+};
+
+const clearStockPlaybarClasses = () => {
+  const cls = document.body.classList;
+  if (cls.contains(STOCK_PLAYBAR_CLASS)) cls.remove(STOCK_PLAYBAR_CLASS);
+  if (cls.contains(PLAYBAR_UNCLASSED_CLASS)) cls.remove(PLAYBAR_UNCLASSED_CLASS);
+  if (cls.contains(PLAYBAR_PADDED_CLASS)) cls.remove(PLAYBAR_PADDED_CLASS);
 };
 
 // The class comes off before measuring so the reading is the theme's layout,
@@ -220,8 +249,11 @@ const watchPlaybar = (bar: HTMLElement | null) => {
 export function syncStockPlaybarClass(tries = 0) {
   clearTimeout(pendingPlaybarSync);
   stopWatchingPlaybar();
-  document.body.classList.remove(STOCK_PLAYBAR_CLASS, PLAYBAR_UNCLASSED_CLASS, PLAYBAR_PADDED_CLASS);
-  if (!stockPlaybarPage?.isConnected) return;
+  if (!stockPlaybarPage?.isConnected) {
+    clearStockPlaybarClasses();
+    return;
+  }
+  clearStockPlaybarClasses();
   const bar = getPlaybar();
   if ((!bar || !getElapsed(bar)) && tries < PLAYBAR_WAIT_MAX_TRIES) {
     pendingPlaybarSync = setTimeout(
@@ -231,17 +263,19 @@ export function syncStockPlaybarClass(tries = 0) {
     return;
   }
   const stock = isStockPlaybar();
-  document.body.classList.toggle(STOCK_PLAYBAR_CLASS, stock);
+  if (stock) document.body.classList.add(STOCK_PLAYBAR_CLASS);
   if (stock && bar) {
-    document.body.classList.toggle(PLAYBAR_UNCLASSED_CLASS, !bar.querySelector(".playback-progressbar"));
-    document.body.classList.toggle(
-      PLAYBAR_PADDED_CLASS,
-      !!bar.querySelector(":scope > :not(.playback-progressbar-container) .playback-progressbar")
-    );
+    if (!bar.querySelector(".playback-progressbar")) {
+      document.body.classList.add(PLAYBAR_UNCLASSED_CLASS);
+    }
+    if (bar.querySelector(":scope > :not(.playback-progressbar-container) .playback-progressbar")) {
+      document.body.classList.add(PLAYBAR_PADDED_CLASS);
+    }
   }
   watchPlaybar(bar);
 }
 
 export async function runThemeMatcher() {
+  syncThemeCompatClasses();
   watchMarketplaceUserCss();
 }

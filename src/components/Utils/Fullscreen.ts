@@ -5,7 +5,13 @@ import { $currentLyricsData } from "../../utils/stores.ts";
 import { $forceCompactMode, $isNowBarOpen } from "../../utils/uiState.ts";
 import Global from "../Global/Global.ts";
 import { SetKawarpSuspended } from "../DynamicBG/dynamicBackground.ts";
-import PageView, { Compactify, GetPageRoot, PageContainer, Tooltips } from "../Pages/PageView.ts";
+import PageView, {
+  Compactify,
+  GetPageRoot,
+  PageContainer,
+  syncPageMountedClass,
+  Tooltips,
+} from "../Pages/PageView.ts";
 import { DisableCompactMode, EnableCompactMode, IsCompactMode } from "./CompactMode.ts";
 import { CleanUpNowBarComponents, CloseNowBar, DeregisterNowBarBtn, OpenNowBar } from "./NowBar.ts";
 import TransferElement from "./TransferElement.ts";
@@ -115,7 +121,11 @@ const RunMediaBoxAnimation = () => {
     }
     getCanvasStage()?.style.setProperty("--StageBrightness", artworkBrightness.toString());
 
-    if (controlsOpacitySpring.CanSleep() && artworkBrightnessSpring.CanSleep() && dockLiftSpring.CanSleep()) {
+    if (
+      controlsOpacitySpring.CanSleep() &&
+      artworkBrightnessSpring.CanSleep() &&
+      dockLiftSpring.CanSleep()
+    ) {
       animationLastTimestamp = undefined;
       visualsApplied = false;
       return;
@@ -144,7 +154,9 @@ export const SetControlsDragLock = (locked: boolean) => {
 // transition instead of following the spring (the view controls beside the cover, PlayerBelowCover.css).
 // Written only when it changes, so it costs one style change per hover change, not one per frame.
 const SetControlsState = (goal: number) => {
-  const mediaBox = PageContainer?.querySelector<HTMLElement>(".ContentBox .NowBar .Header .MediaBox");
+  const mediaBox = PageContainer?.querySelector<HTMLElement>(
+    ".ContentBox .NowBar .Header .MediaBox"
+  );
   if (!mediaBox) return;
   const state = goal <= 0 ? "Hidden" : goal < 0.9 ? "Dim" : "Full";
   if (mediaBox.dataset.controls !== state) mediaBox.dataset.controls = state;
@@ -387,8 +399,14 @@ function Open(skipDocumentFullscreen: boolean = false, moveElement: boolean = tr
     Fullscreen.CinemaViewOpen = skipDocumentFullscreen;
 
     // Handle DOM changes
-    if (moveElement) TransferElement(SpicyPage, Root);
+    if (moveElement) {
+      TransferElement(SpicyPage, Root);
+      syncPageMountedClass(null);
+    }
     SpicyPage.classList.add("Fullscreen");
+    if (!IsPIP) {
+      document.documentElement.classList.add("SpicyLyrics_Fullscreen");
+    }
 
     // Hide the main element
     if (mainElement && moveElement) {
@@ -401,9 +419,7 @@ function Open(skipDocumentFullscreen: boolean = false, moveElement: boolean = tr
       nowBarToggle.destroy();
     }
 
-    const NowBarToggle = SpicyPage.querySelector<HTMLElement>(
-      ".ViewControls #NowBarToggle"
-    );
+    const NowBarToggle = SpicyPage.querySelector<HTMLElement>(".ViewControls #NowBarToggle");
     if (NowBarToggle) {
       NowBarToggle.remove();
     }
@@ -429,9 +445,7 @@ function Open(skipDocumentFullscreen: boolean = false, moveElement: boolean = tr
     ResetLastLine();
 
     // Setup media box interactions
-    const MediaBox = SpicyPage.querySelector<HTMLElement>(
-      ".ContentBox .NowBar .Header .MediaBox"
-    );
+    const MediaBox = SpicyPage.querySelector<HTMLElement>(".ContentBox .NowBar .Header .MediaBox");
     const MediaImageContainer = SpicyPage.querySelector<HTMLElement>(
       ".ContentBox .NowBar .Header .MediaBox .MediaImageContainer"
     );
@@ -516,14 +530,19 @@ function finishClose(SpicyPage: HTMLElement, transfer: boolean) {
     const root = GetPageRoot();
     if (root) {
       TransferElement(SpicyPage, root);
+      syncPageMountedClass(root);
     } else {
       // No main view to return to. Parking the page on <body> would strand it
       // over the whole client, so drop it instead.
       transfer = false;
+      syncPageMountedClass(null);
       queueMicrotask(() => void PageView.Destroy());
     }
+  } else {
+    syncPageMountedClass(null);
   }
   SpicyPage.classList.remove("Fullscreen", "frame_F_Exit");
+  document.documentElement.classList.remove("SpicyLyrics_Fullscreen");
   clearNativeChromeInsets(SpicyPage);
 
   // Compact mode only exists in fullscreen. Its styles don't depend on the
@@ -570,6 +589,7 @@ function Close(isPip: boolean = false): Promise<boolean> {
 
   if (isPip) {
     SpicyPage.classList.remove("Fullscreen");
+    document.documentElement.classList.remove("SpicyLyrics_Fullscreen");
 
     ResetLastLine();
 
@@ -634,6 +654,7 @@ function CloseImmediately() {
 
   if (IsPIP) {
     SpicyPage.classList.remove("Fullscreen");
+    document.documentElement.classList.remove("SpicyLyrics_Fullscreen");
     CleanupMediaBox();
     CleanUpNowBarComponents();
     Global.Event.evoke("fullscreen:exit", null);

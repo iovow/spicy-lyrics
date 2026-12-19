@@ -11,8 +11,8 @@
   filter: saturate(2.5) brightness(0.65);
 }
 
-body:has(.starrynight-bg-container) #main .spicy-dynamic-bg:not(.StaticBackground),
-body:has(.glassify-bg .bg.animated) #main .spicy-dynamic-bg:not(.StaticBackground) {
+body.SpicyLyrics_HasStarryNightBG #main .spicy-dynamic-bg:not(.StaticBackground),
+body.SpicyLyrics_HasGlassifyBG #main .spicy-dynamic-bg:not(.StaticBackground) {
   display: none !important;
 }
 
@@ -37,7 +37,7 @@ aside .spicy-dynamic-bg {
 }
 
 @property --sl_videocanvas_mask-stop {
-  syntax: '<percentage>';
+  syntax: "<percentage>";
   inherits: false;
   initial-value: 80%;
 }
@@ -50,16 +50,23 @@ aside video,
 [data-testid="track-visual-enhancement"] + * div:has(> img) {
   --sl_videocanvas_mask-stop: 25%;
   filter: brightness(0.65);
-  opacity: .9;
-  mask-image: linear-gradient(to bottom, transparent -5%, black 15%, black var(--sl_videocanvas_mask-stop), transparent 100%);
-  transition: --sl_videocanvas_mask-stop 1s cubic-bezier(0,0,0,1), filter 0.2s linear;
+  opacity: 0.9;
+  mask-image: linear-gradient(
+    to bottom,
+    transparent -5%,
+    black 15%,
+    black var(--sl_videocanvas_mask-stop),
+    transparent 100%
+  );
+  transition:
+    --sl_videocanvas_mask-stop 1s cubic-bezier(0, 0, 0, 1),
+    filter 0.2s linear;
   margin-top: -25px;
 }
 
 .main-nowPlayingView-coverArtContainer:has(video),
 .main-nowPlayingView-coverArtContainer:has(.main-nowPlayingView-canvasVisualEnhancement img),
-div:has(> [data-testid="track-visual-enhancement"]):has(video),
-div:has(> [data-testid="track-visual-enhancement"] + * img) {
+aside [data-sl-npv-cover-canvas] {
   margin-top: 25px !important;
 }
 
@@ -67,7 +74,11 @@ div:has(> [data-testid="track-visual-enhancement"] + * img) {
    panel root. The cover block sits 48px down a column padded 16px, so 9px puts it
    25px from the top; the Canvas surface hangs above the cover by its distance from
    the top (64px), so it shrinks to 25px to keep the video where it was. */
-[data-npv-root][data-sl-npv-canvas] > [data-overlayscrollbars] [data-overlayscrollbars-viewport] > :first-child > :first-child {
+[data-npv-root][data-sl-npv-canvas]
+  > [data-overlayscrollbars]
+  [data-overlayscrollbars-viewport]
+  > :first-child
+  > :first-child {
   margin-top: 9px;
 }
 
@@ -84,7 +95,7 @@ aside .main-nowPlayingView-coverArtContainer:not(.XixZ4ftG53tYcM4KohE1, .yiy_Eez
    through the cover's own child rather than a :has() on the container: a
    non-subject :has() ahead of a bare `div` made Blink restyle every div in the
    app on any DOM change. */
-aside div:has(> [data-testid="track-visual-enhancement"]):not(.yiy_EezkGycfPvS3, .XixZ4ftG53tYcM4KohE1, .pUIBQ9cykHKYx2A2ZIPA, .Xb7R370pCgtlIa7FdCEC, .pDnmSSubLQYcPyfsjA7x, .b0n6pOXewnXGFfFfcGCh, .UkkkYEcyxWrvPluOK8qf) video,
+aside [data-sl-npv-cover-parent]:not(.yiy_EezkGycfPvS3, .XixZ4ftG53tYcM4KohE1, .pUIBQ9cykHKYx2A2ZIPA, .Xb7R370pCgtlIa7FdCEC, .pDnmSSubLQYcPyfsjA7x, .b0n6pOXewnXGFfFfcGCh, .UkkkYEcyxWrvPluOK8qf) video,
 aside div:not(.yiy_EezkGycfPvS3, .XixZ4ftG53tYcM4KohE1, .pUIBQ9cykHKYx2A2ZIPA, .Xb7R370pCgtlIa7FdCEC, .pDnmSSubLQYcPyfsjA7x, .b0n6pOXewnXGFfFfcGCh, .UkkkYEcyxWrvPluOK8qf) > [data-testid="track-visual-enhancement"] + * div:has(> img) {
   --sl_videocanvas_mask-stop: 80% !important;
 }
@@ -103,40 +114,24 @@ aside video:hover,
   mask-image: none !important;
 }
 
-
-.main-nowPlayingView-coverArtContainer :is(div, .E08D6ucrHuPJYzzGO7HG):has(video)::before,
-.main-nowPlayingView-coverArtContainer :is(div, .E08D6ucrHuPJYzzGO7HG):has(video)::after,
-div.Of__Db4QgB9osz_mFxhw:has(video)::before,
-div.Of__Db4QgB9osz_mFxhw:has(video)::after,
-div.UUydeXMsXVZofB0YAOgm:has(.main-trackInfo-container)::before,
-div.main-nowPlayingView-contextItemInfo:has(.main-trackInfo-container)::before,
-div.UUydeXMsXVZofB0YAOgm:has(.main-trackInfo-container)::after,
-div.main-nowPlayingView-contextItemInfo:has(.main-trackInfo-container)::after,
-/* Everything under the visual enhancement's parent, reached through the
-   enhancement and its following siblings rather than div:has(> …): an ancestor
-   :has() with a featureless subject made Blink restyle the whole document on
-   any DOM change. The enhancement is its parent's first child.
-   Only wrappers of a Canvas (video, or the image Canvas variant) lose their
-   overlays. Matching any img also caught the album cover, whose pseudo-elements
-   themes build on (e.g. Spotify Spice's vinyl record). */
-:is(.main-nowPlayingView-nowPlayingWidget, .NowPlayingView, aside) :is(.main-nowPlayingView-coverArtVisualEnhancement ~ *, .main-nowPlayingView-coverArtVisualEnhancement *, .main-nowPlayingView-coverArtVisualEnhancement ~ * *):not(.main-nowPlayingView-coverArtVisualEnhancement):is(:has(video, .main-nowPlayingView-canvasVisualEnhancement img), .main-nowPlayingView-canvasVisualEnhancement:has(img), .main-nowPlayingView-canvasVisualEnhancement :has(img)):not(.main-image-image.cover-art-image)::before,
-:is(.main-nowPlayingView-nowPlayingWidget, .NowPlayingView, aside) :is(.main-nowPlayingView-coverArtVisualEnhancement ~ *, .main-nowPlayingView-coverArtVisualEnhancement *, .main-nowPlayingView-coverArtVisualEnhancement ~ * *):not(.main-nowPlayingView-coverArtVisualEnhancement):is(:has(video, .main-nowPlayingView-canvasVisualEnhancement img), .main-nowPlayingView-canvasVisualEnhancement:has(img), .main-nowPlayingView-canvasVisualEnhancement :has(img)):not(.main-image-image.cover-art-image)::after,
-/* Same reach from the stable test id: Spotify 1.3.x paints its dark canvas
-   gradients here, which cut a hard edge across the dynamic background. The
-   Canvas container is the enhancement's next sibling, while the album cover is
-   inside the enhancement, so there only a video counts. */
-:is(.NowPlayingView, aside) :is([data-testid="track-visual-enhancement"] ~ *, [data-testid="track-visual-enhancement"] ~ * *):has(video, img)::before,
-:is(.NowPlayingView, aside) :is([data-testid="track-visual-enhancement"] ~ *, [data-testid="track-visual-enhancement"] ~ * *):has(video, img)::after,
-:is(.NowPlayingView, aside) [data-testid="track-visual-enhancement"] *:has(video)::before,
-:is(.NowPlayingView, aside) [data-testid="track-visual-enhancement"] *:has(video)::after {
+aside .main-nowPlayingView-coverArtContainer :is(div, .E08D6ucrHuPJYzzGO7HG):has(video)::before,
+aside .main-nowPlayingView-coverArtContainer :is(div, .E08D6ucrHuPJYzzGO7HG):has(video)::after,
+aside div.Of__Db4QgB9osz_mFxhw:has(video)::before,
+aside div.Of__Db4QgB9osz_mFxhw:has(video)::after,
+aside div.UUydeXMsXVZofB0YAOgm:has(.main-trackInfo-container)::before,
+aside div.main-nowPlayingView-contextItemInfo:has(.main-trackInfo-container)::before,
+aside div.UUydeXMsXVZofB0YAOgm:has(.main-trackInfo-container)::after,
+aside div.main-nowPlayingView-contextItemInfo:has(.main-trackInfo-container)::after,
+aside [data-sl-canvas-overlay-off]::before,
+aside [data-sl-canvas-overlay-off]::after {
   display: none !important;
 }
 
 /* Was aside:has(.spicy-dynamic-bg) > div — same specificity, and the aside
    carries this class exactly while it holds the background. */
 aside.spicy-dynamic-bg-in-this > div,
-aside:has(.spicy-dynamic-bg) .AAdBM1nhG73supMfnYX7,
-aside:has(.spicy-dynamic-bg) .iHa_q9pq4un3VNRQgwTx {
+aside.spicy-dynamic-bg-in-this .AAdBM1nhG73supMfnYX7,
+aside.spicy-dynamic-bg-in-this .iHa_q9pq4un3VNRQgwTx {
   z-index: 1;
   position: relative;
 }
@@ -144,8 +139,7 @@ aside:has(.spicy-dynamic-bg) .iHa_q9pq4un3VNRQgwTx {
 /* Artist Image and Cover Art. The layer carries the image as --BackgroundImage. */
 #SpicyLyricsPage:not(.Exp_RefinedBackground) .spicy-dynamic-bg.StaticBackground {
   background: var(--BackgroundImage) center / cover no-repeat;
-  filter: brightness(0.55) contrast(1.05) saturate(1.7)
-    blur(var(--BackgroundImageBlur, 0px));
+  filter: brightness(0.55) contrast(1.05) saturate(1.7) blur(var(--BackgroundImageBlur, 0px));
   /* The 1.25 upscale crops the transparent fringe blur samples in at the edges. */
   scale: 1.25;
   transform: translateX(0);
@@ -171,8 +165,7 @@ aside:has(.spicy-dynamic-bg) .iHa_q9pq4un3VNRQgwTx {
   position: absolute;
   inset: calc(var(--BackgroundImageBlur, 0px) * -2);
   background: var(--BackgroundImage) center / cover no-repeat;
-  filter: brightness(0.55) contrast(1.05) saturate(1.7)
-    blur(var(--BackgroundImageBlur, 0px));
+  filter: brightness(0.55) contrast(1.05) saturate(1.7) blur(var(--BackgroundImageBlur, 0px));
 }
 
 /* Refined layer changes: a new layer fades in over the old one, which holds still
@@ -231,15 +224,17 @@ aside:has(.spicy-dynamic-bg) .iHa_q9pq4un3VNRQgwTx {
 }
 
 /* Hide sidebar background when in fullscreen lyrics mode */
-body:has(#SpicyLyricsPage.Fullscreen) .Root__right-sidebar
+html.SpicyLyrics_Fullscreen
+  body
+  .Root__right-sidebar
   aside:is(.NowPlayingView, .spicy-dynamic-bg-in-this)
   .spicy-dynamic-bg,
-body:has(#SpicyLyricsPage.Fullscreen) aside.NowPlayingView .spicy-dynamic-bg {
+html.SpicyLyrics_Fullscreen body aside.NowPlayingView .spicy-dynamic-bg {
   display: none;
 }
 
 .Root__right-sidebar
-  aside#Desktop_PanelContainer_Id:has(.spicy-dynamic-bg)
+  aside#Desktop_PanelContainer_Id.spicy-dynamic-bg-in-this
   .main-buddyFeed-scrollBarContainer {
   z-index: 1;
 }
@@ -302,15 +297,21 @@ body:has(#SpicyLyricsPage.Fullscreen) aside.NowPlayingView .spicy-dynamic-bg {
 
 /* The close button is the header wrapper's first child; 1.3.x drops its class. */
 .NowPlayingView .main-nowPlayingView-headerCloseButton,
-.NowPlayingView :is(.main-nowPlayingView-headerWrapper, .SXRxI_I0h6US43_Nf59I) > button:first-child {
+.NowPlayingView
+  :is(.main-nowPlayingView-headerWrapper, .SXRxI_I0h6US43_Nf59I)
+  > button:first-child {
   color: var(--spice-text);
-  opacity: .8 !important;
+  opacity: 0.8 !important;
 }
 
 .NowPlayingView .main-nowPlayingView-headerCloseButton:hover,
 .NowPlayingView .main-nowPlayingView-headerCloseButton:focus,
-.NowPlayingView :is(.main-nowPlayingView-headerWrapper, .SXRxI_I0h6US43_Nf59I) > button:first-child:hover,
-.NowPlayingView :is(.main-nowPlayingView-headerWrapper, .SXRxI_I0h6US43_Nf59I) > button:first-child:focus {
+.NowPlayingView
+  :is(.main-nowPlayingView-headerWrapper, .SXRxI_I0h6US43_Nf59I)
+  > button:first-child:hover,
+.NowPlayingView
+  :is(.main-nowPlayingView-headerWrapper, .SXRxI_I0h6US43_Nf59I)
+  > button:first-child:focus {
   opacity: 1 !important;
 }
 /* Background: None. The popup's document has no theme behind the page, so it gets

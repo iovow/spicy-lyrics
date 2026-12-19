@@ -1,5 +1,6 @@
 import "../../css/NextUp.css";
 import Global from "../Global/Global.ts";
+import { onSongChangeImmediate, onSongChangeScheduled } from "../../utils/songChangeScheduler.ts";
 import { SpotifyPlayer } from "../Global/SpotifyPlayer.ts";
 import { PageContainer } from "../Pages/PageView.ts";
 import Fullscreen from "./Fullscreen.ts";
@@ -42,7 +43,8 @@ let forced: NextTrack | null = null;
 
 function imageUrl(uri: string | undefined): string | null {
   if (!uri) return null;
-  if (uri.startsWith("spotify:image:")) return `https://i.scdn.co/image/${uri.slice("spotify:image:".length)}`;
+  if (uri.startsWith("spotify:image:"))
+    return `https://i.scdn.co/image/${uri.slice("spotify:image:".length)}`;
   return uri.startsWith("https://") ? uri : null;
 }
 
@@ -69,7 +71,8 @@ function readNextTrack(): NextTrack | null {
 }
 
 function host(): HTMLElement | null {
-  if (!Fullscreen.IsOpen || IsPIP || !PageContainer || PageContainer.classList.contains("CardMode")) return null;
+  if (!Fullscreen.IsOpen || IsPIP || !PageContainer || PageContainer.classList.contains("CardMode"))
+    return null;
   return PageContainer.querySelector<HTMLElement>(".ContentBox");
 }
 
@@ -255,7 +258,8 @@ function tick() {
     if (isShown) hide();
     // Loaded while hidden, so the cover is ready by the time it shows, and never swapped
     // during the exit.
-    else if (next && next.uri !== shownUri && performance.now() - hiddenAt >= EXIT_MS) setContent(next, false);
+    else if (next && next.uri !== shownUri && performance.now() - hiddenAt >= EXIT_MS)
+      setContent(next, false);
     return;
   }
 
@@ -289,9 +293,12 @@ export function ForceNextUp(track?: Partial<NextTrack> | null) {
 Global.Event.listen("fullscreen:open", () => setTimeout(sync, 0));
 Global.Event.listen("fullscreen:exit", unmount);
 Global.Event.listen("page:destroy", unmount);
-Global.Event.listen("playback:songchange", () => {
+onSongChangeImmediate(() => {
   // The next track is now playing, so it leaves at once rather than on the next tick.
   hide();
+});
+onSongChangeScheduled(() => {
+  if (!Fullscreen.IsOpen) return;
   sync();
 });
 // A side swap moves it to the other end of the column; it fades in there instead of jumping.

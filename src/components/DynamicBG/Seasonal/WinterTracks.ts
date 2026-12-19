@@ -1,6 +1,6 @@
 import { atom } from "nanostores";
 import { toast } from "sonner";
-import Global from "../../Global/Global.ts";
+import { onSongChangeScheduled } from "../../../utils/songChangeScheduler.ts";
 import { SpotifyPlayer } from "../../Global/SpotifyPlayer.ts";
 import { GetExpireStore } from "../../../modules/Store.ts";
 import { Query, type QueryObjectResult } from "../../../utils/API/Query.ts";
@@ -79,7 +79,7 @@ export function TakeWinterTrack(trackId: string, result: QueryObjectResult | und
 }
 
 // A track whose lyrics come from the cache sends no query, so its kept answer is loaded here.
-Global.Event.listen("playback:songchange", () => {
+onSongChangeScheduled(() => {
   const id = SpotifyPlayer.GetId();
   if (id && wanted()) void load(id);
 });

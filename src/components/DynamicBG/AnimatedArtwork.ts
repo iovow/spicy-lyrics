@@ -2,6 +2,7 @@ import "../../css/AnimatedArtwork.css";
 import type Kawarp from "@kawarp/core";
 import type { KawarpVideoOptions } from "@kawarp/core";
 import { onAnimationFrame } from "../../utils/AnimationFrameLoop.ts";
+import { onSongChangeScheduled } from "../../utils/songChangeScheduler.ts";
 import Logger from "../../utils/Logger.ts";
 import { getRemoteConfig } from "../../utils/remoteConfig.ts";
 import { $motionArtwork, $motionArtworkBackground } from "../../utils/stores.ts";
@@ -73,7 +74,11 @@ let settleTimer: ReturnType<typeof setTimeout> | null = null;
 let settled = false;
 
 function getContainer(): HTMLElement | null {
-  return PageContainer?.querySelector<HTMLElement>(".ContentBox .NowBar .Header .MediaBox .MediaImageContainer") ?? null;
+  return (
+    PageContainer?.querySelector<HTMLElement>(
+      ".ContentBox .NowBar .Header .MediaBox .MediaImageContainer"
+    ) ?? null
+  );
 }
 
 function isNowBarShown(): boolean {
@@ -84,7 +89,11 @@ function shouldPlay(): boolean {
   const doc = PageContainer?.ownerDocument;
   const placement = GetArtworkPlacement();
   return (
-    !!doc && !doc.hidden && SpotifyPlayer.IsPlaying && isNowBarShown() && (placement.cover || placement.pending)
+    !!doc &&
+    !doc.hidden &&
+    SpotifyPlayer.IsPlaying &&
+    isNowBarShown() &&
+    (placement.cover || placement.pending)
   );
 }
 
@@ -166,7 +175,7 @@ async function waitForCoverSlide(container: HTMLElement, load: Load): Promise<vo
     }
     // The slide fills forwards, so a finished one is still listed.
     const sliding = (container.querySelector(".ti_ToImage")?.getAnimations() ?? []).filter(
-      (a) => a.playState !== "finished",
+      (a) => a.playState !== "finished"
     );
     if (!sliding.length) return;
     await Promise.race([
@@ -245,7 +254,14 @@ async function startVideo(load: Load) {
 
   if (pendingSlot) disposeSlot(pendingSlot);
   const video = createVideo();
-  const slot: Slot = { load, source, video, played: false, timeout: null, cleanup: new AbortController() };
+  const slot: Slot = {
+    load,
+    source,
+    video,
+    played: false,
+    timeout: null,
+    cleanup: new AbortController(),
+  };
   pendingSlot = slot;
   const { signal } = slot.cleanup;
 
@@ -260,7 +276,7 @@ async function startVideo(load: Load) {
       slot.timeout = null;
       void reveal(slot, target);
     },
-    { signal },
+    { signal }
   );
   // Also fires mid-loop, for example when a range is re-requested after the signature expired.
   video.addEventListener("error", () => onSlotFailed(slot), { signal });
@@ -341,39 +357,63 @@ async function Refresh() {
   await ensureLoaded(load);
 }
 
+let needsRefreshOnVisible = false;
+const onVisibilityChange = () => {
+  const doc = PageContainer?.ownerDocument ?? document;
+  if (!doc.hidden && needsRefreshOnVisible && PageContainer) {
+    needsRefreshOnVisible = false;
+    void Refresh();
+    return;
+  }
+  syncPlayback();
+};
+
 function observeDocument() {
   const doc = PageContainer?.ownerDocument ?? null;
   if (doc === observedDocument) return;
-  observedDocument?.removeEventListener("visibilitychange", syncPlayback);
+  observedDocument?.removeEventListener("visibilitychange", onVisibilityChange);
   observedDocument = doc;
-  observedDocument?.addEventListener("visibilitychange", syncPlayback);
+  observedDocument?.addEventListener("visibilitychange", onVisibilityChange);
 }
 
 // A queue edit can change the next track without a song change.
 let offQueueUpdate: (() => void) | null = null;
 const onQueueUpdate = () => {
-  if (IsMotionArtworkEnabled() && !IsCardMode && getContainer() && isNowBarShown()) PrefetchNextMotionArtwork();
+  if (IsMotionArtworkEnabled() && !IsCardMode && getContainer() && isNowBarShown())
+    PrefetchNextMotionArtwork();
 };
 
 function onPageOpen() {
   observeDocument();
   offQueueUpdate ??=
-    (Spicetify as any).Platform?.PlayerAPI?.getEvents?.()?.addListener?.("queue_update", onQueueUpdate) ?? null;
+    (Spicetify as any).Platform?.PlayerAPI?.getEvents?.()?.addListener?.(
+      "queue_update",
+      onQueueUpdate
+    ) ?? null;
   void Refresh();
 }
 
 function onPageDestroy() {
   offQueueUpdate?.();
   offQueueUpdate = null;
+  needsRefreshOnVisible = false;
   CancelMotionPrefetch();
   dropEverything();
-  observedDocument?.removeEventListener("visibilitychange", syncPlayback);
+  observedDocument?.removeEventListener("visibilitychange", onVisibilityChange);
   observedDocument = null;
 }
 
 Global.Event.listen("page:open", onPageOpen);
 Global.Event.listen("page:destroy", onPageDestroy);
-Global.Event.listen("playback:songchange", () => void Refresh());
+onSongChangeScheduled(() => {
+  if (!PageContainer) return;
+  if (PageContainer.ownerDocument.hidden) {
+    needsRefreshOnVisible = true;
+    return;
+  }
+  needsRefreshOnVisible = false;
+  void Refresh();
+});
 Global.Event.listen("nowbar:open", () => void Refresh());
 Global.Event.listen("nowbar:close", () => {
   CancelMotionPrefetch();
@@ -424,7 +464,9 @@ function stopFollowingBackground() {
   kawarp.unloadVideo();
   const box = PageContainer?.querySelector<HTMLElement>(".ContentBox");
   if (!box) return;
-  box.querySelector(":scope > canvas.spicy-dynamic-bg:not(.transition_Out)")?.removeAttribute("data-cover-id");
+  box
+    .querySelector(":scope > canvas.spicy-dynamic-bg:not(.transition_Out)")
+    ?.removeAttribute("data-cover-id");
   void ApplyDynamicBackground(box, PAGE_BACKGROUND_KEY);
 }
 
@@ -469,4 +511,3 @@ onAnimationFrame(() => {
   }
   followedKawarp = kawarp;
 });
-

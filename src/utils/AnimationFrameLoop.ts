@@ -58,6 +58,7 @@ const shouldRender = (timestamp: number): boolean => {
 
 // One-shot callbacks for the next rendered frame (see requestCappedFrame).
 let pending = new Map<number, FrameCallback>();
+let sparePending = new Map<number, FrameCallback>();
 let nextPendingId = 1;
 
 const run = (callback: FrameCallback, timestamp: number) => {
@@ -73,57 +74,229 @@ const frame = (timestamp: number) => {
   if (!shouldRender(timestamp)) return;
   for (const callback of callbacks) run(callback, timestamp);
   if (pending.size > 0) {
-    // Swap first: callbacks that schedule themselves again land on the next frame.
+    // Swap reusable maps so callbacks that reschedule land on the next frame
+    // without allocating a new Map every frame.
     const due = pending;
-    pending = new Map();
+    pending = sparePending;
+    pending.clear();
+    sparePending = due;
     for (const callback of due.values()) run(callback, timestamp);
+    due.clear();
   }
 };
 
 // Popup Lyrics shows the page in a Document PiP window, which paints on its own
 // frame clock. Driven from the main window's frames, about one popup frame in
 // twenty was painted between two updates and showed the scroll standing still.
-// While the popup is open its frames drive the loop; the main window keeps
-// ticking only to notice it closing, since a closed window's frames just stop.
-// Spotify's own Miniplayer is a Document PiP window too, hence the wrapper check.
-const popupWindow = (): Window | null => {
-  const w = (window as { documentPictureInPicture?: { window?: Window | null } })
-    .documentPictureInPicture?.window;
-  return w && !w.closed && w.document.querySelector(".spicy-pip-wrapper") ? w : null;
+// Spotify's own Miniplayer is a Document PiP window too, so cache whether the
+// current PiP window holds `.spicy-pip-wrapper` instead of querying every frame.
+type PipAPI = {
+  window?: Window | null;
+  addEventListener?: (type: string, listener: EventListener) => void;
 };
 
+const getPipAPI = (): PipAPI | undefined =>
+  (window as { documentPictureInPicture?: PipAPI }).documentPictureInPicture;
+
+let cachedPipWindow: Window | null = null;
+let cachedPipIsSpicy = false;
+let pipPageHideCleanup: (() => void) | null = null;
+let pipBodyObserver: MutationObserver | null = null;
+
+const clearPipCache = () => {
+  pipBodyObserver?.disconnect();
+  pipBodyObserver = null;
+  pipPageHideCleanup?.();
+  pipPageHideCleanup = null;
+  stopPopupLoop();
+  cachedPipWindow = null;
+  cachedPipIsSpicy = false;
+};
+
+const watchPipForWrapper = (w: Window) => {
+  pipBodyObserver?.disconnect();
+  pipBodyObserver = null;
+  const doc = w.document;
+  const root = doc.body ?? doc.documentElement;
+  if (!root || typeof MutationObserver === "undefined") return;
+  const hasBody = Boolean(doc.body);
+  pipBodyObserver = new MutationObserver(() => {
+    try {
+      if (doc.querySelector(".spicy-pip-wrapper")) {
+        cachedPipIsSpicy = true;
+        pipBodyObserver?.disconnect();
+        pipBodyObserver = null;
+        ensureRunning();
+        return;
+      }
+      // If we started on documentElement before <body> mounted, narrow once <body> exists.
+      if (!hasBody && doc.body) {
+        watchPipForWrapper(w);
+      }
+    } catch {
+      pipBodyObserver?.disconnect();
+      pipBodyObserver = null;
+    }
+  });
+  pipBodyObserver.observe(root, { childList: true, subtree: !hasBody });
+};
+
+const inspectPipWindow = (w: Window | null | undefined): Window | null => {
+  if (!w || w.closed) {
+    if (cachedPipWindow !== null) clearPipCache();
+    return null;
+  }
+  if (w !== cachedPipWindow) {
+    clearPipCache();
+    cachedPipWindow = w;
+    try {
+      cachedPipIsSpicy = Boolean(w.document.querySelector(".spicy-pip-wrapper"));
+    } catch {
+      cachedPipIsSpicy = false;
+    }
+    if (!cachedPipIsSpicy) {
+      watchPipForWrapper(w);
+    }
+    const onHide = () => {
+      if (cachedPipWindow === w) clearPipCache();
+    };
+    w.addEventListener("pagehide", onHide, { once: true });
+    pipPageHideCleanup = () => w.removeEventListener("pagehide", onHide);
+  }
+  return cachedPipIsSpicy ? w : null;
+};
+
+const popupWindow = (): Window | null => inspectPipWindow(getPipAPI()?.window);
+
 let drivingPopup: Window | null = null;
+let mainRafId: number | null = null;
+let popupRafId: number | null = null;
+
+const hasWork = () => callbacks.size > 0 || pending.size > 0;
+
+const stopPopupLoop = () => {
+  if (popupRafId !== null && drivingPopup) {
+    try {
+      drivingPopup.cancelAnimationFrame(popupRafId);
+    } catch {}
+  }
+  popupRafId = null;
+  drivingPopup = null;
+};
+
+const stopMainLoop = () => {
+  if (mainRafId !== null) {
+    cancelAnimationFrame(mainRafId);
+    mainRafId = null;
+  }
+};
+
+const schedulePopupLoop = (popup: Window) => {
+  if (!hasWork()) {
+    stopPopupLoop();
+    return;
+  }
+  if (drivingPopup === popup && popupRafId !== null) return;
+  stopPopupLoop();
+  drivingPopup = popup;
+  popupRafId = popup.requestAnimationFrame(popupLoop);
+};
+
+const scheduleMainLoop = () => {
+  if (mainRafId !== null || !hasWork()) return;
+  if (document.hidden && !popupWindow()) return;
+  mainRafId = requestAnimationFrame(loop);
+};
+
+let inFrame = false;
+
+const ensureRunning = () => {
+  if (inFrame || !hasWork()) return;
+  const popup = popupWindow();
+  if (popup) {
+    if (drivingPopup !== popup || popupRafId === null) schedulePopupLoop(popup);
+    if (!document.hidden) scheduleMainLoop();
+    return;
+  }
+  if (!document.hidden) scheduleMainLoop();
+};
 
 const popupLoop = (timestamp: number) => {
+  popupRafId = null;
   const popup = popupWindow();
   if (!popup || popup !== drivingPopup) {
+    drivingPopup = null;
+    if (!document.hidden) scheduleMainLoop();
+    return;
+  }
+  if (!hasWork()) {
     drivingPopup = null;
     return;
   }
   // Callers compare against this window's performance.now(); the popup's clock
   // has its own origin.
-  frame(timestamp + (popup.performance.timeOrigin - performance.timeOrigin));
-  popup.requestAnimationFrame(popupLoop);
+  inFrame = true;
+  try {
+    frame(timestamp + (popup.performance.timeOrigin - performance.timeOrigin));
+  } finally {
+    inFrame = false;
+  }
+  if (hasWork() && drivingPopup === popup && popupRafId === null) {
+    popupRafId = popup.requestAnimationFrame(popupLoop);
+  }
 };
 
 const loop = (timestamp: number) => {
+  mainRafId = null;
   const popup = popupWindow();
   if (!popup) {
     drivingPopup = null;
-    frame(timestamp);
-  } else if (drivingPopup !== popup) {
-    drivingPopup = popup;
-    popup.requestAnimationFrame(popupLoop);
+    if (document.hidden || !hasWork()) return;
+    inFrame = true;
+    try {
+      frame(timestamp);
+    } finally {
+      inFrame = false;
+    }
+    if (hasWork() && !document.hidden && mainRafId === null) {
+      mainRafId = requestAnimationFrame(loop);
+    }
+    return;
   }
-  requestAnimationFrame(loop);
+  if (drivingPopup !== popup || popupRafId === null) {
+    schedulePopupLoop(popup);
+  }
+  // Keep main ticking while visible so closing the popup is noticed immediately;
+  // when hidden, popup's pagehide handler clears the cache and visibilitychange resumes main.
+  if (hasWork() && !document.hidden && mainRafId === null) {
+    mainRafId = requestAnimationFrame(loop);
+  }
 };
 
-requestAnimationFrame(loop);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) {
+    ensureRunning();
+  } else if (!popupWindow()) {
+    stopMainLoop();
+  }
+});
+
+getPipAPI()?.addEventListener?.("enter", () => {
+  clearPipCache();
+  ensureRunning();
+});
 
 /** Run `callback` on every rendered frame. Returns a function that unsubscribes it. */
 export function onAnimationFrame(callback: FrameCallback): () => void {
   callbacks.add(callback);
-  return () => callbacks.delete(callback);
+  ensureRunning();
+  return () => {
+    callbacks.delete(callback);
+    if (!hasWork()) {
+      stopMainLoop();
+      stopPopupLoop();
+    }
+  };
 }
 
 /**
@@ -133,9 +306,14 @@ export function onAnimationFrame(callback: FrameCallback): () => void {
 export function requestCappedFrame(callback: FrameCallback): number {
   const id = nextPendingId++;
   pending.set(id, callback);
+  ensureRunning();
   return id;
 }
 
 export function cancelCappedFrame(id: number): void {
   pending.delete(id);
+  if (!hasWork()) {
+    stopMainLoop();
+    stopPopupLoop();
+  }
 }

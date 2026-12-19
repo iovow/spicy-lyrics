@@ -45,7 +45,10 @@ import { SpotifyPlayer } from "./components/Global/SpotifyPlayer.ts";
 import PageView, { GetPageRoot, PageContainer } from "./components/Pages/PageView.ts";
 import LoadFonts, { ApplyFontPixel } from "./components/Styling/Fonts.ts";
 import { Icons } from "./components/Styling/Icons.ts";
-import Fullscreen, { EnterSpicyLyricsFullscreen, ExitFullscreenElement } from "./components/Utils/Fullscreen.ts";
+import Fullscreen, {
+  EnterSpicyLyricsFullscreen,
+  ExitFullscreenElement,
+} from "./components/Utils/Fullscreen.ts";
 import "./components/Utils/NextUp.ts";
 import { UpdateNowBar } from "./components/Utils/NowBar.ts";
 import { IsPlaying } from "./utils/Addons.ts";
@@ -71,9 +74,20 @@ import "./css/PlayerBelowCover.css";
 import "./css/GroupedViewControls.css";
 import { showUpdatedDialog } from "./components/ReactComponents/UpdateDialog.tsx";
 import { IsPIP, OpenPopupLyrics, ClosePopupLyrics } from "./components/Utils/PopupLyrics.ts";
-import { GetNPVCardElement, GetNPVElement, GetNPVObserverRoot, initNPVLyrics } from "./components/Utils/NPVLyrics.ts";
+import {
+  GetNPVCardElement,
+  GetNPVElement,
+  GetNPVObserverRoot,
+  initNPVLyrics,
+} from "./components/Utils/NPVLyrics.ts";
 import ReactDOM from "react-dom/client";
-import { runThemeMatcher } from "./utils/themeMatcher.ts";
+import { runThemeMatcher, syncThemeCompatClasses } from "./utils/themeMatcher.ts";
+import { schedulePostPaint, type PostPaintCancel } from "./utils/postPaint.ts";
+import {
+  dispatchScheduledSongChange,
+  onSongChangeImmediate,
+  onSongChangeScheduled,
+} from "./utils/songChangeScheduler.ts";
 import { guardSpicetifyScrollingFix } from "./utils/scrollFixGuard.ts";
 import "./utils/settings.ts";
 import SLToaster from "./components/ReactComponents/SLToaster.tsx";
@@ -135,7 +149,6 @@ async function main() {
     });
     return () => Global.Event.unListen(id);
   });
-  
 
   Global.SetScope("fullscreen.onclose", (cb: any) => {
     const id = Global.Event.listen("fullscreen:exit", () => {
@@ -149,7 +162,9 @@ async function main() {
     $previousVersion.set("");
   }
 
-  $spicyLyricsVersion.set(window._spicy_lyrics_metadata?.LoadedVersion ?? $spicyLyricsVersion.get());
+  $spicyLyricsVersion.set(
+    window._spicy_lyrics_metadata?.LoadedVersion ?? $spicyLyricsVersion.get()
+  );
   window._spicy_lyrics_metadata = {};
 
   void initSession();
@@ -214,7 +229,10 @@ async function main() {
   const openFullscreenOncePageMounts = (cinemaView: boolean) => {
     pendingFullscreenOpen?.Cancel();
     pendingFullscreenOpen = Whentil.When(
-      () => document.querySelector<HTMLElement>(":is(.Root__main-view, :where(#main-view)) #SpicyLyricsPage"),
+      () =>
+        document.querySelector<HTMLElement>(
+          ":is(.Root__main-view, :where(#main-view)) #SpicyLyricsPage"
+        ),
       () => {
         pendingFullscreenOpen = null;
         if (Spicetify.Platform.History.location?.pathname !== "/SpicyLyrics") return;
@@ -276,27 +294,26 @@ async function main() {
         Registered: false,
         // Created whenever the browser supports it; whether it is shown follows
         // $popupLyricsAllowed (see syncPopupLyricsButton).
-        Button: (
-          ('documentPictureInPicture' in window)
+        Button:
+          "documentPictureInPicture" in window
             ? new SpotifyPlayer.Playbar.Button(
-              "Spicy Popup Lyrics",
-              Icons.PiPMode,
-              () => {
-                if (IsPIP) {
-                  ClosePopupLyrics();
-                } else {
-                  OpenPopupLyrics();
-                }
-              },
-              false,
-              false,
-              // Registering is left to syncPopupLyricsButton, which tracks it in
-              // `Registered`; registering here showed it even with the setting off.
-              false
-            )
-            : undefined
-        )
-      }
+                "Spicy Popup Lyrics",
+                Icons.PiPMode,
+                () => {
+                  if (IsPIP) {
+                    ClosePopupLyrics();
+                  } else {
+                    OpenPopupLyrics();
+                  }
+                },
+                false,
+                false,
+                // Registering is left to syncPopupLyricsButton, which tracks it in
+                // `Registered`; registering here showed it even with the setting off.
+                false
+              )
+            : undefined,
+      },
     ];
   }
 
@@ -324,7 +341,7 @@ async function main() {
   // hides Spotify's Miniplayer button while ours is in use (default.css).
   let pageContainerAvailable = false;
   const syncPopupLyricsButton = () => {
-    const allowed = ('documentPictureInPicture' in window) && $popupLyricsAllowed.get();
+    const allowed = "documentPictureInPicture" in window && $popupLyricsAllowed.get();
     document.body.classList.toggle("SpicyLyrics_PopupLyricsEnabled", allowed);
     const popupLyricsEntry = ButtonList?.[2];
     if (!popupLyricsEntry?.Button || !pageContainerAvailable) return;
@@ -396,7 +413,14 @@ async function main() {
       }
     };
 
-    Global.Event.listen("playbar:controls", hideUnwantedButtons);
+    let cancelHideUnwanted: PostPaintCancel | null = null;
+    Global.Event.listen("playbar:controls", (container: Element) => {
+      cancelHideUnwanted?.();
+      cancelHideUnwanted = schedulePostPaint(() => {
+        cancelHideUnwanted = null;
+        if (container.isConnected) hideUnwantedButtons(container);
+      });
+    });
     const controlsContainer = SpotifyPlayer.Playbar.GetControls();
     if (controlsContainer) hideUnwantedButtons(controlsContainer);
   }
@@ -459,8 +483,51 @@ async function main() {
     let nowPlayingBarObserver: MutationObserver | null = null;
     let nowPlayingBarObservedRoot: Element | null = null;
     let nowPlayingBarMutationTimeout: ReturnType<typeof setTimeout> | null = null;
+    let cancelNpvSync: PostPaintCancel | null = null;
+    let npvHasContentSidebar: Element | null = null;
+    let npvPanelAside: Element | null = null;
 
     const getNowPlayingBarElement = GetNPVElement;
+
+    const syncElementClass = (
+      prev: Element | null,
+      next: Element | null,
+      className: string
+    ): Element | null => {
+      if (prev && prev !== next && prev.classList.contains(className)) {
+        prev.classList.remove(className);
+      }
+      if (next && !next.classList.contains(className)) {
+        next.classList.add(className);
+      }
+      return next;
+    };
+
+    const setAttributeIfChanged = (el: Element, name: string, value: string) => {
+      if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+    };
+
+    const syncAttrSet = (root: Element, attribute: string, targets: Set<Element>) => {
+      const marked = root.querySelectorAll(`[${attribute}]`);
+      for (let i = 0; i < marked.length; i++) {
+        const el = marked[i];
+        if (!targets.has(el)) el.removeAttribute(attribute);
+      }
+      for (const el of targets) {
+        if (!el.hasAttribute(attribute)) el.setAttribute(attribute, "");
+      }
+    };
+
+    const scheduleNpvPostPaintSync = () => {
+      if (cancelNpvSync) return;
+      cancelNpvSync = schedulePostPaint(
+        () => {
+          cancelNpvSync = null;
+          syncNPVFlags();
+        },
+        { visualOnly: true }
+      );
+    };
 
     // Fullscreen and Cinema View cover the sidebar; Popup Lyrics opens "fullscreen" in its
     // own window and leaves it showing. fullscreen:exit fires after IsOpen clears and
@@ -474,7 +541,7 @@ async function main() {
       nowPlayingBarMutationTimeout = setTimeout(() => {
         nowPlayingBarMutationTimeout = null;
         startNowPlayingBarObserver();
-        syncNPVFlags();
+        scheduleNpvPostPaintSync();
         void applyDynamicBackgroundToNowPlayingBar(SpotifyPlayer.GetCover("large"));
       }, 50);
     };
@@ -486,10 +553,89 @@ async function main() {
     // below reapplies the background on class changes.
     const markNPVScrolled = (event: Event) => {
       const viewport = event.target;
-      if (!(viewport instanceof HTMLElement) || !viewport.hasAttribute("data-overlayscrollbars-viewport")) return;
+      if (
+        !(viewport instanceof HTMLElement) ||
+        !viewport.hasAttribute("data-overlayscrollbars-viewport")
+      )
+        return;
       // Only the panel's own scroller, not one nested inside it.
       const root = viewport.closest("[data-overlayscrollbars]")?.parentElement;
-      if (root?.hasAttribute("data-npv-root")) root.toggleAttribute("data-sl-npv-scrolled", viewport.scrollTop > 0);
+      if (root?.hasAttribute("data-npv-root"))
+        root.toggleAttribute("data-sl-npv-scrolled", viewport.scrollTop > 0);
+    };
+
+    // Tags NPV cover/canvas ancestors so CSS avoids broad :has() selectors that
+    // forced Blink to re-check unrelated DOM churn across the whole client.
+    const syncNPVCoverAndCanvasFlags = (scope: Element) => {
+      const coverParents = new Set<Element>();
+      const coverCanvasParents = new Set<Element>();
+      const overlayOffTargets = new Set<Element>();
+
+      const enhancements = scope.querySelectorAll('[data-testid="track-visual-enhancement"]');
+      for (let eIdx = 0; eIdx < enhancements.length; eIdx++) {
+        const enhancement = enhancements[eIdx];
+        const parent = enhancement.parentElement;
+        if (!parent) continue;
+        coverParents.add(parent);
+        const hasVideo = Boolean(parent.querySelector("video"));
+        const canvasSibling = enhancement.nextElementSibling;
+        const hasCanvasImg = Boolean(canvasSibling?.querySelector("img"));
+        if (hasVideo || hasCanvasImg) {
+          coverCanvasParents.add(parent);
+        }
+        let sib = enhancement.nextElementSibling;
+        while (sib) {
+          if (sib.querySelector("video, img")) {
+            overlayOffTargets.add(sib);
+            const inner = sib.querySelectorAll("*");
+            for (let i = 0; i < inner.length; i++) {
+              if (inner[i].querySelector("video, img")) overlayOffTargets.add(inner[i]);
+            }
+          }
+          sib = sib.nextElementSibling;
+        }
+        if (enhancement.querySelector("video")) {
+          const inner = enhancement.querySelectorAll("*");
+          for (let i = 0; i < inner.length; i++) {
+            if (inner[i].querySelector("video")) overlayOffTargets.add(inner[i]);
+          }
+        }
+      }
+
+      const legacyEnhs = scope.querySelectorAll(".main-nowPlayingView-coverArtVisualEnhancement");
+      for (let eIdx = 0; eIdx < legacyEnhs.length; eIdx++) {
+        const legacyEnh = legacyEnhs[eIdx];
+        const markIfCanvas = (el: Element) => {
+          if (el.classList.contains("main-nowPlayingView-coverArtVisualEnhancement")) return;
+          if (el.matches(".main-image-image.cover-art-image")) return;
+          const isCanvasNode =
+            el.classList.contains("main-nowPlayingView-canvasVisualEnhancement") &&
+            Boolean(el.querySelector("img"));
+          const insideCanvasWithImg =
+            Boolean(el.closest(".main-nowPlayingView-canvasVisualEnhancement")) &&
+            Boolean(el.querySelector("img"));
+          if (
+            isCanvasNode ||
+            insideCanvasWithImg ||
+            el.querySelector("video, .main-nowPlayingView-canvasVisualEnhancement img")
+          ) {
+            overlayOffTargets.add(el);
+          }
+        };
+        const inside = legacyEnh.querySelectorAll("*");
+        for (let i = 0; i < inside.length; i++) markIfCanvas(inside[i]);
+        let sib = legacyEnh.nextElementSibling;
+        while (sib) {
+          markIfCanvas(sib);
+          const nested = sib.querySelectorAll("*");
+          for (let i = 0; i < nested.length; i++) markIfCanvas(nested[i]);
+          sib = sib.nextElementSibling;
+        }
+      }
+
+      syncAttrSet(scope, "data-sl-npv-cover-parent", coverParents);
+      syncAttrSet(scope, "data-sl-npv-cover-canvas", coverCanvasParents);
+      syncAttrSet(scope, "data-sl-canvas-overlay-off", overlayOffTargets);
     };
 
     // On every observed panel change, so a Canvas that mounts late or goes with a
@@ -500,16 +646,52 @@ async function main() {
     // info column holding both links, and the queue follows the sections list
     // after it (it's left out when the queue is empty).
     const syncNPVFlags = () => {
-      // Nothing to see under the page; reading scrollTop here forced a layout mid song change.
-      if (sidebarCoveredByPage()) return;
-      const root = nowPlayingBarObservedRoot?.querySelector("[data-npv-root]");
-      if (!root) return;
-      const viewport = root.querySelector(":scope > [data-overlayscrollbars] [data-overlayscrollbars-viewport]");
-      root.toggleAttribute("data-sl-npv-scrolled", (viewport?.scrollTop ?? 0) > 0);
-      root.toggleAttribute("data-sl-npv-canvas", Boolean(root.querySelector("[data-canvas-surface]")));
-      const trackInfo = viewport?.querySelector(
-        ':scope > :first-child > :nth-child(2) > :has(a[href^="/album/"]):has(a[href^="/artist/"])'
+      // Nothing to see under the page or hidden tab; reading scrollTop forces layout.
+      if (sidebarCoveredByPage() || document.hidden) return;
+      const scope = nowPlayingBarObservedRoot;
+      const aside = getNowPlayingBarElement();
+      npvPanelAside = syncElementClass(npvPanelAside, aside, "SpicyLyrics_NPVPanel");
+      const rightSidebar = document.querySelector(".Root__right-sidebar");
+      const hasNpvContent = Boolean(
+        rightSidebar?.querySelector(".main-nowPlayingView-section, canvas")
       );
+      npvHasContentSidebar = syncElementClass(
+        npvHasContentSidebar,
+        hasNpvContent ? rightSidebar : null,
+        "SpicyLyrics_NPVHasContent"
+      );
+
+      if (scope) {
+        syncNPVCoverAndCanvasFlags(scope);
+      }
+
+      const root = scope?.querySelector("[data-npv-root]");
+      if (!root) return;
+      const viewport = root.querySelector(
+        ":scope > [data-overlayscrollbars] [data-overlayscrollbars-viewport]"
+      );
+      const scrolled = (viewport?.scrollTop ?? 0) > 0;
+      if (root.hasAttribute("data-sl-npv-scrolled") !== scrolled) {
+        root.toggleAttribute("data-sl-npv-scrolled", scrolled);
+      }
+      const hasCanvas = Boolean(root.querySelector("[data-canvas-surface]"));
+      if (root.hasAttribute("data-sl-npv-canvas") !== hasCanvas) {
+        root.toggleAttribute("data-sl-npv-canvas", hasCanvas);
+      }
+      let trackInfo: Element | null = null;
+      const infoColumn = viewport?.firstElementChild?.children[1];
+      if (infoColumn) {
+        for (let i = 0; i < infoColumn.children.length; i++) {
+          const child = infoColumn.children[i];
+          if (
+            child.querySelector('a[href^="/album/"]') &&
+            child.querySelector('a[href^="/artist/"]')
+          ) {
+            trackInfo = child;
+            break;
+          }
+        }
+      }
       // Without a native lyrics preview the lyrics card sits right under the title,
       // so it doesn't count as one of the blocks.
       const nextBlock = (block: Element | null | undefined) => {
@@ -522,10 +704,11 @@ async function main() {
         ["data-sl-npv-track-info", trackInfo],
         ["data-sl-npv-queue", queue],
       ] as const) {
-        for (const marked of root.querySelectorAll(`[${attribute}]`)) {
-          if (marked !== target) marked.removeAttribute(attribute);
+        const marked = root.querySelectorAll(`[${attribute}]`);
+        for (let i = 0; i < marked.length; i++) {
+          if (marked[i] !== target) marked[i].removeAttribute(attribute);
         }
-        target?.setAttribute(attribute, "");
+        if (target) setAttributeIfChanged(target, attribute, "");
       }
     };
 
@@ -540,6 +723,7 @@ async function main() {
       sidebar.addEventListener("scroll", markNPVScrolled, { capture: true, passive: true });
 
       nowPlayingBarObserver = new MutationObserver((mutations) => {
+        if (sidebarCoveredByPage() || document.hidden) return;
         // Resolved once per callback, not once per record.
         const card = GetNPVCardElement();
         const shouldReapply = mutations.some((mutation) => {
@@ -547,8 +731,15 @@ async function main() {
           // for records that would otherwise schedule a re-apply.
           if (mutation.type === "attributes") {
             const name = mutation.attributeName;
-            if (name !== "src" && name !== "class" && name !== "inert" &&
-              name !== "aria-hidden" && name !== "hidden" && name !== "aria-label") return false;
+            if (
+              name !== "src" &&
+              name !== "class" &&
+              name !== "inert" &&
+              name !== "aria-hidden" &&
+              name !== "hidden" &&
+              name !== "aria-label"
+            )
+              return false;
           } else if (mutation.type !== "childList") {
             return false;
           }
@@ -557,15 +748,12 @@ async function main() {
           // and starve the npvbg apply. The card's own insertion/removal still
           // passes (that mutation targets the card's parent).
           const target = mutation.target;
-          const targetElement =
-            target instanceof Element ? target : target.parentElement;
+          const targetElement = target instanceof Element ? target : target.parentElement;
           return !(card && targetElement && card.contains(targetElement));
         });
 
         if (!shouldReapply) return;
-        // Before the debounce below: the flags move the layout, so they land before
-        // the panel's change is painted rather than a frame or more after it.
-        syncNPVFlags();
+        scheduleNpvPostPaintSync();
         scheduleNowPlayingBarDynamicBackgroundApply();
       });
 
@@ -588,10 +776,10 @@ async function main() {
     // which made every DOM change a candidate for a full-document restyle.
     // Derived from the live aside so a React-swapped aside can't leave it stale.
     const syncNPVDynamicBackgroundClass = () => {
-      document.body.classList.toggle(
-        "SpicyLyrics_NPVDynamicBackground",
-        Boolean(document.querySelector("aside.spicy-dynamic-bg-in-this"))
-      );
+      const hasBg = Boolean(document.querySelector("aside.spicy-dynamic-bg-in-this"));
+      if (document.body.classList.contains("SpicyLyrics_NPVDynamicBackground") !== hasBg) {
+        document.body.classList.toggle("SpicyLyrics_NPVDynamicBackground", hasBg);
+      }
     };
 
     const CleanupNowBarDynamicBgLets = () => {
@@ -628,8 +816,11 @@ async function main() {
       const parent = rightSidebar?.parentElement;
       if (parent?.classList.contains("Root__top-container")) return parent;
       // 1.3.5 no longer maps it (.LiEjwLua6RNBCvlysAT2 there); it is #main-view's parent on every build.
-      return document.querySelector<HTMLElement>(".Root__top-container, .LiEjwLua6RNBCvlysAT2") ??
-        document.getElementById("main-view")?.parentElement ?? null;
+      return (
+        document.querySelector<HTMLElement>(".Root__top-container, .LiEjwLua6RNBCvlysAT2") ??
+        document.getElementById("main-view")?.parentElement ??
+        null
+      );
     };
 
     const checkCinemaViewAndMaybeCleanup = (topContainer: HTMLElement) => {
@@ -648,38 +839,73 @@ async function main() {
       }
     };
 
+    let cancelCinemaCheck: PostPaintCancel | null = null;
     const startCinemaViewObserver = () => {
       if (cinemaViewObserver) return;
 
       const topContainer = getTopContainerElement();
       if (!topContainer) return;
 
+      let watchingSubtree = false;
+      const observeCinemaRoot = () => {
+        const nextSubtree = !nowPlayingBarObserver;
+        if (nextSubtree === watchingSubtree && cinemaViewObserver) return;
+        watchingSubtree = nextSubtree;
+        cinemaViewObserver?.observe(topContainer, {
+          childList: true,
+          subtree: watchingSubtree,
+        });
+      };
+
       // Initial check (covers late observer start scenarios).
       checkCinemaViewAndMaybeCleanup(topContainer);
 
       cinemaViewObserver = new MutationObserver(() => {
         if (!topContainer.isConnected) {
+          cancelCinemaCheck?.();
+          cancelCinemaCheck = null;
           cinemaViewObserver?.disconnect();
           cinemaViewObserver = null;
           cinemaViewActive = false;
           return;
         }
+        if (cancelCinemaCheck) return;
+        cancelCinemaCheck = schedulePostPaint(
+          () => {
+            cancelCinemaCheck = null;
+            if (!topContainer.isConnected) return;
+            checkCinemaViewAndMaybeCleanup(topContainer);
 
-        checkCinemaViewAndMaybeCleanup(topContainer);
-
-        // On 1.3.x the NPV observer root is found through the panel, which
-        // can mount after startup; pick it up here and apply once it exists.
-        if (!nowPlayingBarObserver) {
-          startNowPlayingBarObserver();
-          if (nowPlayingBarObserver) scheduleNowPlayingBarDynamicBackgroundApply();
-        }
+            // On 1.3.x the NPV observer root is found through the panel, which
+            // can mount after startup; watch subtree only until it attaches.
+            if (!nowPlayingBarObserver) {
+              startNowPlayingBarObserver();
+              if (nowPlayingBarObserver) {
+                cinemaViewObserver?.disconnect();
+                observeCinemaRoot();
+                scheduleNowPlayingBarDynamicBackgroundApply();
+              }
+            }
+          },
+          { visualOnly: true }
+        );
       });
 
+      watchingSubtree = !nowPlayingBarObserver;
       cinemaViewObserver.observe(topContainer, {
-        subtree: true,
         childList: true,
+        subtree: watchingSubtree,
       });
     };
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) return;
+      syncThemeCompatClasses();
+      scheduleNpvPostPaintSync();
+      scheduleNowPlayingBarDynamicBackgroundApply();
+    });
+    Global.Event.listen("page:open", syncThemeCompatClasses);
+    Global.Event.listen("fullscreen:open", syncThemeCompatClasses);
 
     Whentil.When(
       () => Boolean(getTopContainerElement()),
@@ -716,7 +942,8 @@ async function main() {
           coverUrl === lastImgUrl &&
           nowPlayingBar.classList.contains("spicy-dynamic-bg-in-this") &&
           nowPlayingBar.querySelector(":scope > .spicy-dynamic-bg")
-        ) return;
+        )
+          return;
 
         // Guarded for the same reason as in CleanupNowBarDynamicBgLets: when no layer
         // can be painted, an unconditional add would re-trigger this apply forever.
@@ -749,20 +976,23 @@ async function main() {
     scheduleNowPlayingBarDynamicBackgroundApply();
 
     Global.Event.listen("fullscreen:open", () => {
-      CleanupNowBarDynamicBgLets()
+      CleanupNowBarDynamicBgLets();
     });
 
     Global.Event.listen("fullscreen:exit", () => {
-      scheduleNowPlayingBarDynamicBackgroundApply()
+      scheduleNowPlayingBarDynamicBackgroundApply();
     });
 
     let songChangeSeen = false;
     // The cover the last background apply was asked for (see the cover poll below).
     let lastBackgroundCover = "";
-    async function onSongChange(event: any) {
+    onSongChangeImmediate(() => {
       songChangeSeen = true;
       lastBackgroundCover = SpotifyPlayer.GetCover("large") ?? "";
+    });
+    async function onSongChange(event: any) {
       playbackLogger.debug("Song change pipeline");
+      syncThemeCompatClasses();
       const contentType = SpotifyPlayer.GetContentType();
       playbackLogger.debug("Detected content type", contentType);
 
@@ -805,7 +1035,7 @@ async function main() {
         dynamicBgLogger.error("Failed applying dynamic background to page", err);
       }
     }
-    Global.Event.listen("playback:songchange", onSongChange);
+    onSongChangeScheduled(onSongChange);
 
     // At a song change the player can still report a cover that isn't the new track's,
     // and nothing fires when the right one arrives, so the background stayed on the
@@ -833,7 +1063,9 @@ async function main() {
         () => {
           if (songChangeSeen) return;
           playbackLogger.debug("Song change pipeline (boot catch-up)");
-          Global.Event.evoke("playback:songchange", { data: Spicetify.Player.data });
+          const payload = { data: Spicetify.Player.data };
+          Global.Event.evoke("playback:songchange", payload);
+          dispatchScheduledSongChange(payload);
         },
         1,
         30_000
@@ -1093,9 +1325,10 @@ async function main() {
       Spicetify.Player.addEventListener("onprogress", (e) =>
         Global.Event.evoke("playback:progress", e)
       );
-      Spicetify.Player.addEventListener("songchange", (e) =>
-        Global.Event.evoke("playback:songchange", e)
-      );
+      Spicetify.Player.addEventListener("songchange", (e) => {
+        Global.Event.evoke("playback:songchange", e);
+        dispatchScheduledSongChange(e);
+      });
 
       Whentil.When(GetPageRoot, () => {
         Global.Event.evoke("pagecontainer:available", GetPageRoot());
@@ -1180,9 +1413,9 @@ async function main() {
     }
   });
 
-  
-
-  registerSettingsMenu(`<svg version="1.0" xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentcolor" viewBox="0 0 24 24" preserveAspectRatio="xMidYMid meet"><path d="M18.9962 5.00357C18.5208 4.52802 17.9233 4.19298 17.2696 4.03541C16.6159 3.87784 15.9313 3.90387 15.2915 4.11061C14.6516 4.31735 14.0813 4.69678 13.6433 5.20705C13.2054 5.71733 12.9169 6.33862 12.8097 7.00242L16.9973 11.1897C17.6611 11.0825 18.2824 10.794 18.7927 10.3561C19.303 9.91824 19.6825 9.34793 19.8893 8.7081C20.096 8.06827 20.122 7.38377 19.9645 6.73009C19.8069 6.07641 19.4718 5.47894 18.9962 5.00357ZM15.2227 12.153L11.845 8.77431C10.4947 10.3119 9.14443 11.8495 7.79421 13.3871L4.34436 17.3139C4.06732 17.6308 3.92106 18.0412 3.93518 18.4618C3.94929 18.8825 4.12273 19.2821 4.42039 19.5798C4.71804 19.8774 5.11767 20.0508 5.53838 20.0649C5.9591 20.0791 6.36945 19.9328 6.68639 19.6558L10.6328 16.1894L15.224 12.1543L15.2227 12.153ZM10.8636 6.96374C10.9806 5.9186 11.3904 4.92775 12.0457 4.10518C12.701 3.28261 13.5752 2.66176 14.5678 2.31407C15.5604 1.96638 16.631 1.90598 17.6564 2.13981C18.6818 2.37365 19.6203 2.89222 20.364 3.63586C21.1077 4.3795 21.6263 5.31798 21.8602 6.34331C22.094 7.36865 22.0336 8.43917 21.6859 9.43169C21.3382 10.4242 20.7173 11.2984 19.8947 11.9537C19.0721 12.6089 18.0811 13.0187 17.0359 13.1357L11.9108 17.6402L7.96445 21.1079C7.27835 21.7096 6.38902 22.0279 5.47687 21.9981C4.56473 21.9683 3.69808 21.5926 3.05275 20.9473C2.40742 20.302 2.03174 19.4354 2.00192 18.5234C1.97211 17.6113 2.29039 16.722 2.8922 16.0359L6.34334 12.1092L10.8636 6.96374Z"/><path d="M8.35932 0.380176C8.40765 0.249583 8.59235 0.249583 8.64068 0.380176L9.15129 1.76009C9.16648 1.80114 9.19886 1.83352 9.23991 1.84871L10.6198 2.35932C10.7504 2.40765 10.7504 2.59235 10.6198 2.64068L9.23991 3.15129C9.19886 3.16648 9.16648 3.19886 9.15129 3.23991L8.64068 4.61982C8.59235 4.75042 8.40765 4.75042 8.35932 4.61982L7.84871 3.23991C7.83352 3.19886 7.80114 3.16648 7.76009 3.15129L6.38018 2.64068C6.24958 2.59235 6.24958 2.40765 6.38018 2.35932L7.76009 1.84871C7.80114 1.83352 7.83352 1.80114 7.84871 1.76009L8.35932 0.380176Z"/><path d="M19.8593 14.3802C19.9076 14.2496 20.0924 14.2496 20.1407 14.3802L21.0564 16.855C21.0716 16.896 21.104 16.9284 21.145 16.9436L23.6198 17.8593C23.7504 17.9076 23.7504 18.0924 23.6198 18.1407L21.145 19.0564C21.104 19.0716 21.0716 19.104 21.0564 19.145L20.1407 21.6198C20.0924 21.7504 19.9076 21.7504 19.8593 21.6198L18.9436 19.145C18.9284 19.104 18.896 19.0716 18.855 19.0564L16.3802 18.1407C16.2496 18.0924 16.2496 17.9076 16.3802 17.8593L18.855 16.9436C18.896 16.9284 18.9284 16.896 18.9436 16.855L19.8593 14.3802Z"/><path d="M13.3593 18.3802C13.4076 18.2496 13.5924 18.2496 13.6407 18.3802L14.1513 19.7601C14.1665 19.8011 14.1989 19.8335 14.2399 19.8487L15.6198 20.3593C15.7504 20.4076 15.7504 20.5924 15.6198 20.6407L14.2399 21.1513C14.1989 21.1665 14.1665 21.1989 14.1513 21.2399L13.6407 22.6198C13.5924 22.7504 13.4076 22.7504 13.3593 22.6198L12.8487 21.2399C12.8335 21.1989 12.8011 21.1665 12.7601 21.1513L11.3802 20.6407C11.2496 20.5924 11.2496 20.4076 11.3802 20.3593L12.7601 19.8487C12.8011 19.8335 12.8335 19.8011 12.8487 19.7601L13.3593 18.3802Z"/><path d="M3.85932 3.38018C3.90765 3.24958 4.09235 3.24958 4.14068 3.38018L5.05643 5.85495C5.07162 5.89601 5.10399 5.92838 5.14505 5.94357L7.61982 6.85932C7.75042 6.90765 7.75042 7.09235 7.61982 7.14068L5.14505 8.05643C5.10399 8.07162 5.07162 8.10399 5.05643 8.14505L4.14068 10.6198C4.09235 10.7504 3.90765 10.7504 3.85932 10.6198L2.94357 8.14505C2.92838 8.10399 2.89601 8.07162 2.85495 8.05643L0.380176 7.14068C0.249583 7.09235 0.249583 6.90765 0.380176 6.85932L2.85495 5.94357C2.89601 5.92838 2.92838 5.89601 2.94357 5.85495L3.85932 3.38018Z"/></svg>`);
+  registerSettingsMenu(
+    `<svg version="1.0" xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentcolor" viewBox="0 0 24 24" preserveAspectRatio="xMidYMid meet"><path d="M18.9962 5.00357C18.5208 4.52802 17.9233 4.19298 17.2696 4.03541C16.6159 3.87784 15.9313 3.90387 15.2915 4.11061C14.6516 4.31735 14.0813 4.69678 13.6433 5.20705C13.2054 5.71733 12.9169 6.33862 12.8097 7.00242L16.9973 11.1897C17.6611 11.0825 18.2824 10.794 18.7927 10.3561C19.303 9.91824 19.6825 9.34793 19.8893 8.7081C20.096 8.06827 20.122 7.38377 19.9645 6.73009C19.8069 6.07641 19.4718 5.47894 18.9962 5.00357ZM15.2227 12.153L11.845 8.77431C10.4947 10.3119 9.14443 11.8495 7.79421 13.3871L4.34436 17.3139C4.06732 17.6308 3.92106 18.0412 3.93518 18.4618C3.94929 18.8825 4.12273 19.2821 4.42039 19.5798C4.71804 19.8774 5.11767 20.0508 5.53838 20.0649C5.9591 20.0791 6.36945 19.9328 6.68639 19.6558L10.6328 16.1894L15.224 12.1543L15.2227 12.153ZM10.8636 6.96374C10.9806 5.9186 11.3904 4.92775 12.0457 4.10518C12.701 3.28261 13.5752 2.66176 14.5678 2.31407C15.5604 1.96638 16.631 1.90598 17.6564 2.13981C18.6818 2.37365 19.6203 2.89222 20.364 3.63586C21.1077 4.3795 21.6263 5.31798 21.8602 6.34331C22.094 7.36865 22.0336 8.43917 21.6859 9.43169C21.3382 10.4242 20.7173 11.2984 19.8947 11.9537C19.0721 12.6089 18.0811 13.0187 17.0359 13.1357L11.9108 17.6402L7.96445 21.1079C7.27835 21.7096 6.38902 22.0279 5.47687 21.9981C4.56473 21.9683 3.69808 21.5926 3.05275 20.9473C2.40742 20.302 2.03174 19.4354 2.00192 18.5234C1.97211 17.6113 2.29039 16.722 2.8922 16.0359L6.34334 12.1092L10.8636 6.96374Z"/><path d="M8.35932 0.380176C8.40765 0.249583 8.59235 0.249583 8.64068 0.380176L9.15129 1.76009C9.16648 1.80114 9.19886 1.83352 9.23991 1.84871L10.6198 2.35932C10.7504 2.40765 10.7504 2.59235 10.6198 2.64068L9.23991 3.15129C9.19886 3.16648 9.16648 3.19886 9.15129 3.23991L8.64068 4.61982C8.59235 4.75042 8.40765 4.75042 8.35932 4.61982L7.84871 3.23991C7.83352 3.19886 7.80114 3.16648 7.76009 3.15129L6.38018 2.64068C6.24958 2.59235 6.24958 2.40765 6.38018 2.35932L7.76009 1.84871C7.80114 1.83352 7.83352 1.80114 7.84871 1.76009L8.35932 0.380176Z"/><path d="M19.8593 14.3802C19.9076 14.2496 20.0924 14.2496 20.1407 14.3802L21.0564 16.855C21.0716 16.896 21.104 16.9284 21.145 16.9436L23.6198 17.8593C23.7504 17.9076 23.7504 18.0924 23.6198 18.1407L21.145 19.0564C21.104 19.0716 21.0716 19.104 21.0564 19.145L20.1407 21.6198C20.0924 21.7504 19.9076 21.7504 19.8593 21.6198L18.9436 19.145C18.9284 19.104 18.896 19.0716 18.855 19.0564L16.3802 18.1407C16.2496 18.0924 16.2496 17.9076 16.3802 17.8593L18.855 16.9436C18.896 16.9284 18.9284 16.896 18.9436 16.855L19.8593 14.3802Z"/><path d="M13.3593 18.3802C13.4076 18.2496 13.5924 18.2496 13.6407 18.3802L14.1513 19.7601C14.1665 19.8011 14.1989 19.8335 14.2399 19.8487L15.6198 20.3593C15.7504 20.4076 15.7504 20.5924 15.6198 20.6407L14.2399 21.1513C14.1989 21.1665 14.1665 21.1989 14.1513 21.2399L13.6407 22.6198C13.5924 22.7504 13.4076 22.7504 13.3593 22.6198L12.8487 21.2399C12.8335 21.1989 12.8011 21.1665 12.7601 21.1513L11.3802 20.6407C11.2496 20.5924 11.2496 20.4076 11.3802 20.3593L12.7601 19.8487C12.8011 19.8335 12.8335 19.8011 12.8487 19.7601L13.3593 18.3802Z"/><path d="M3.85932 3.38018C3.90765 3.24958 4.09235 3.24958 4.14068 3.38018L5.05643 5.85495C5.07162 5.89601 5.10399 5.92838 5.14505 5.94357L7.61982 6.85932C7.75042 6.90765 7.75042 7.09235 7.61982 7.14068L5.14505 8.05643C5.10399 8.07162 5.07162 8.10399 5.05643 8.14505L4.14068 10.6198C4.09235 10.7504 3.90765 10.7504 3.85932 10.6198L2.94357 8.14505C2.92838 8.10399 2.89601 8.07162 2.85495 8.05643L0.380176 7.14068C0.249583 7.09235 0.249583 6.90765 0.380176 6.85932L2.85495 5.94357C2.89601 5.92838 2.92838 5.89601 2.94357 5.85495L3.85932 3.38018Z"/></svg>`
+  );
 }
 
 main();

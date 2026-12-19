@@ -1,5 +1,8 @@
 import { createTooltip } from "../../utils/tooltip.ts";
-import fetchLyrics, { HoldsTemporaryUpload, ShowQueueLoader } from "../../utils/Lyrics/fetchLyrics.ts";
+import fetchLyrics, {
+  HoldsTemporaryUpload,
+  ShowQueueLoader,
+} from "../../utils/Lyrics/fetchLyrics.ts";
 import { LyricsQueueRetry } from "../../utils/Lyrics/LyricsQueueRetry.ts";
 import { SkeletonMarkup } from "../../utils/Lyrics/LyricsSkeleton.ts";
 import { $forceCompactMode, $romanization } from "../../utils/uiState.ts";
@@ -23,7 +26,10 @@ import {
   ClearScrollSimplebar,
   ScrollSimplebar,
 } from "../../utils/Scrolling/Simplebar/ScrollSimplebar.ts";
-import ApplyDynamicBackground, { KawarpMap, PAGE_BACKGROUND_KEY } from "../DynamicBG/dynamicBackground.ts";
+import ApplyDynamicBackground, {
+  KawarpMap,
+  PAGE_BACKGROUND_KEY,
+} from "../DynamicBG/dynamicBackground.ts";
 import {
   $creditsFollowLastLine,
   $currentLyricsData,
@@ -45,11 +51,7 @@ import Global from "../Global/Global.ts";
 import Session from "../Global/Session.ts";
 import { SpotifyPlayer } from "../Global/SpotifyPlayer.ts";
 import { Icons, KnockoutDisc } from "../Styling/Icons.ts";
-import {
-  DisableCompactMode,
-  EnableCompactMode,
-  IsCompactMode,
-} from "../Utils/CompactMode.ts";
+import { DisableCompactMode, EnableCompactMode, IsCompactMode } from "../Utils/CompactMode.ts";
 import Fullscreen, {
   EnterSpicyLyricsFullscreen,
   ExitFullscreenElement,
@@ -159,7 +161,6 @@ async function OpenPage(
   AppendTo: HTMLElement | undefined = undefined,
   options?: { cardMode?: boolean }
 ) {
-
   if (_IsPIP_after) {
     await ClosePopupLyrics();
     // After closing, open again with the same arguments
@@ -262,12 +263,12 @@ async function OpenPage(
     `;
 
   if ($viewControlsPosition.get() === "Top") {
-    elem.classList.add("ViewControlsPosition_Top")
+    elem.classList.add("ViewControlsPosition_Top");
   } else if ($viewControlsPosition.get() === "Bottom") {
-    elem.classList.add("ViewControlsPosition_Bottom")
+    elem.classList.add("ViewControlsPosition_Bottom");
   }
 
-  /* 
+  /*
         <div class="SongMoreInfo">
             <div class="Content">
                 <div class="SongMetadata">
@@ -292,7 +293,6 @@ async function OpenPage(
         </div>
     */
 
-  
   PageContainer = elem;
 
   elem.style.setProperty("--SL-LyricsScale", String($lyricsSize.get() / 100));
@@ -334,9 +334,7 @@ async function OpenPage(
 
   ApplyExperimentClasses(elem);
 
-  const contentBox = elem.querySelector<HTMLElement>(
-    ".ContentBox"
-  );
+  const contentBox = elem.querySelector<HTMLElement>(".ContentBox");
   // Card mode stays transparent — the NPV's own dynamic background shows through.
   if (contentBox && !IsCardMode) {
     try {
@@ -347,6 +345,9 @@ async function OpenPage(
   }
 
   pageRoot.appendChild(elem);
+  if (!IsCardMode && !IsPIP && elem.ownerDocument === document) {
+    syncPageMountedClass(pageRoot);
+  }
 
   // After the append, so a page opened in the popup observes with the popup's window.
   // TextSliding / TextSettling drive the start-edge fade in Player Below the Cover (PlayerBelowCover.css).
@@ -436,8 +437,7 @@ async function OpenPage(
     UpdateSongMoreInfo();
 }) */
 
-export const isSizeReadyToBeCompacted = () =>
-  window.matchMedia("(max-width: 70.812rem)").matches;
+export const isSizeReadyToBeCompacted = () => window.matchMedia("(max-width: 70.812rem)").matches;
 
 export function Compactify(Element: HTMLElement | undefined = undefined) {
   if (!Fullscreen.IsOpen) return;
@@ -490,6 +490,8 @@ async function DestroyPage() {
   }
 
   PageContainer?.remove();
+  syncPageMountedClass(null);
+  document.documentElement.classList.remove("SpicyLyrics_Fullscreen");
   setStockPlaybarPage(null);
   removeLinesEvListener();
   (Object.keys(Tooltips) as (keyof typeof Tooltips)[]).forEach((key) => {
@@ -501,6 +503,25 @@ async function DestroyPage() {
   Global.Event.evoke("page:destroy", null);
   PageView.IsTippyCapable = true;
   PageContainer = null;
+}
+
+const PAGE_MOUNTED_CLASS = "SpicyLyrics_PageMounted";
+let mountedPageRoot: HTMLElement | null = null;
+
+export function syncPageMountedClass(root: HTMLElement | null): void {
+  const next =
+    root && root.ownerDocument === document && root.matches("#main-view, .Root__main-view")
+      ? root
+      : root?.ownerDocument === document
+        ? root.closest<HTMLElement>("#main-view, .Root__main-view")
+        : null;
+  if (mountedPageRoot && mountedPageRoot !== next) {
+    mountedPageRoot.classList.remove(PAGE_MOUNTED_CLASS);
+  }
+  mountedPageRoot = next;
+  if (next && !next.classList.contains(PAGE_MOUNTED_CLASS)) {
+    next.classList.add(PAGE_MOUNTED_CLASS);
+  }
 }
 
 export let LyricsApplied = false;
@@ -631,9 +652,7 @@ function AppendViewControls(ReAppend: boolean = false) {
   controlsLogger.debug("Append view controls");
   // The Lyrics / Queue switch lives in its own corner but comes and goes with the same views.
   SyncViewSwitch();
-  const elem = PageContainer.querySelector<HTMLElement>(
-    ".ContentBox .ViewControls"
-  );
+  const elem = PageContainer.querySelector<HTMLElement>(".ContentBox .ViewControls");
   if (!elem) return;
 
   // Safely destroy existing tooltips first
@@ -646,8 +665,7 @@ function AppendViewControls(ReAppend: boolean = false) {
   });
 
   if (ReAppend) elem.innerHTML = "";
-  const isNoLyrics =
-    $currentLyricsData.get() === `NO_LYRICS:${SpotifyPlayer.GetUri()}`;
+  const isNoLyrics = $currentLyricsData.get() === `NO_LYRICS:${SpotifyPlayer.GetUri()}`;
   const isTTMLMakerMode = $ttmlMakerMode.get();
   const grouped = isExperimentEnabled("groupedViewControls");
   RenderedGroupedControls = grouped;
@@ -661,18 +679,20 @@ function AppendViewControls(ReAppend: boolean = false) {
         ${
           Fullscreen.IsOpen || Fullscreen.CinemaViewOpen
             ? ""
-            : IsPIP ? "" : `<button id="CinemaView" class="ViewControl">${Icons.CinemaView}</button>`
+            : IsPIP
+              ? ""
+              : `<button id="CinemaView" class="ViewControl">${Icons.CinemaView}</button>`
         }
         ${
           Fullscreen.IsOpen || Fullscreen.CinemaViewOpen
-            ? IsPIP ? "" : toggle(
-                "CompactModeToggle",
-                IsCompactMode(),
-                Icons.EnableCompactModeIcon,
-                IsCompactMode()
-                  ? Icons.DisableCompactModeIcon
-                  : Icons.EnableCompactModeIcon
-              )
+            ? IsPIP
+              ? ""
+              : toggle(
+                  "CompactModeToggle",
+                  IsCompactMode(),
+                  Icons.EnableCompactModeIcon,
+                  IsCompactMode() ? Icons.DisableCompactModeIcon : Icons.EnableCompactModeIcon
+                )
             : ""
         }
         ${toggle(
@@ -682,31 +702,34 @@ function AppendViewControls(ReAppend: boolean = false) {
           isRomanized ? Icons.DisableRomanization : Icons.EnableRomanization
         )}
         ${
-          !Fullscreen.IsOpen &&
-          !Fullscreen.CinemaViewOpen
-            ? IsPIP ? "" : toggle(
-                "NowBarToggle",
-                PageContainer.classList.contains("NowBarStatus__Open"),
-                Icons.NowBar,
-                Icons.NowBar
-              )
+          !Fullscreen.IsOpen && !Fullscreen.CinemaViewOpen
+            ? IsPIP
+              ? ""
+              : toggle(
+                  "NowBarToggle",
+                  PageContainer.classList.contains("NowBarStatus__Open"),
+                  Icons.NowBar,
+                  Icons.NowBar
+                )
             : ""
         }
         ${
           NowBarObj.Open
-            ? IsPIP ? "" : `<button id="NowBarSideToggle" class="ViewControl">${Icons.NowBarSideSwap}</button>`
+            ? IsPIP
+              ? ""
+              : `<button id="NowBarSideToggle" class="ViewControl">${Icons.NowBarSideSwap}</button>`
             : ""
         }
         ${
           Fullscreen.IsOpen
-            ? (IsPIP ? "" : toggle(
-                "FullscreenToggle",
-                !Fullscreen.CinemaViewOpen,
-                Icons.Fullscreen,
-                Fullscreen.CinemaViewOpen
-                  ? Icons.Fullscreen
-                  : Icons.CloseFullscreen
-              ))
+            ? IsPIP
+              ? ""
+              : toggle(
+                  "FullscreenToggle",
+                  !Fullscreen.CinemaViewOpen,
+                  Icons.Fullscreen,
+                  Fullscreen.CinemaViewOpen ? Icons.Fullscreen : Icons.CloseFullscreen
+                )
             : ""
         }
         ${
@@ -726,8 +749,7 @@ function AppendViewControls(ReAppend: boolean = false) {
     );
     if (mediaContent) {
       TransferElement(elem, mediaContent);
-      const viewControls =
-        mediaContent.querySelector<HTMLElement>(".ViewControls");
+      const viewControls = mediaContent.querySelector<HTMLElement>(".ViewControls");
       if (viewControls) {
         targetElem = viewControls;
       }
@@ -735,9 +757,7 @@ function AppendViewControls(ReAppend: boolean = false) {
   } else {
     const contentBox = PageContainer?.querySelector<HTMLElement>(".ContentBox");
     if (
-      PageContainer?.querySelector<HTMLElement>(
-        ".ContentBox .NowBar .Header .ViewControls"
-      ) &&
+      PageContainer?.querySelector<HTMLElement>(".ContentBox .NowBar .Header .ViewControls") &&
       contentBox
     ) {
       TransferElement(elem, contentBox);
@@ -773,10 +793,7 @@ function AppendViewControls(ReAppend: boolean = false) {
           // A superseded close (the user navigated, or reopened the page,
           // during the exit animation) must not navigate on top of that.
           // A second click mid-animation joins the running close.
-          if (
-            (Fullscreen.IsOpen || IsFullscreenClosing()) &&
-            !(await Fullscreen.Close())
-          ) {
+          if ((Fullscreen.IsOpen || IsFullscreenClosing()) && !(await Fullscreen.Close())) {
             return;
           }
 
@@ -793,9 +810,7 @@ function AppendViewControls(ReAppend: boolean = false) {
         if (!isPip) {
           Tooltips.CompactModeToggle = createTooltip(compactModeToggle, {
             ...ViewControlTooltipProps(),
-            content: `${
-              IsCompactMode() ? "Disable Compact Mode" : "Enable Compact Mode"
-            }`,
+            content: `${IsCompactMode() ? "Disable Compact Mode" : "Enable Compact Mode"}`,
           });
         }
         compactModeToggle.addEventListener("click", () => {
@@ -845,9 +860,9 @@ function AppendViewControls(ReAppend: boolean = false) {
             AppendViewControls();
             return;
           }
-          PageContainer?.querySelector(
-            ".LyricsContainer .LyricsContent"
-          )?.classList.add("HiddenTransitioned");
+          PageContainer?.querySelector(".LyricsContainer .LyricsContent")?.classList.add(
+            "HiddenTransitioned"
+          );
           // Flip first: if a fetch for this track is already in flight,
           // fetchLyrics returns null and that fetch's own apply renders —
           // it reads the flag at apply time, so it picks this change up.
@@ -858,9 +873,9 @@ function AppendViewControls(ReAppend: boolean = false) {
 
           setTimeout(() => {
             AppendViewControls();
-            PageContainer?.querySelector(
-              ".LyricsContainer .LyricsContent"
-            )?.classList.remove("HiddenTransitioned");
+            PageContainer?.querySelector(".LyricsContainer .LyricsContent")?.classList.remove(
+              "HiddenTransitioned"
+            );
           }, 45);
         });
       } catch (err) {
@@ -886,7 +901,6 @@ function AppendViewControls(ReAppend: boolean = false) {
           controlsLogger.warn("Failed to setup NowBar tooltip", err);
         }
       }
-
     }
 
     const fullscreenBtn = elem.querySelector("#FullscreenToggle");
@@ -895,9 +909,7 @@ function AppendViewControls(ReAppend: boolean = false) {
         if (!isPip) {
           Tooltips.FullscreenToggle = createTooltip(fullscreenBtn, {
             ...ViewControlTooltipProps(),
-            content: `${
-              Fullscreen.CinemaViewOpen ? "Fullscreen" : "Cinema View"
-            }`,
+            content: `${Fullscreen.CinemaViewOpen ? "Fullscreen" : "Cinema View"}`,
           });
         }
         fullscreenBtn.addEventListener("click", async () => {
@@ -983,7 +995,7 @@ function AppendViewControls(ReAppend: boolean = false) {
           if (IsPIP) {
             globalThis.focus();
           }
-          
+
           OpenLyricsDBPanel();
         });
       } catch (err) {
@@ -1095,6 +1107,6 @@ $viewControlsPosition.listen((v) => {
 $ttmlMakerMode.listen((v) => {
   if (!PageContainer) return;
   AppendViewControls(true);
-})
+});
 
 export default PageView;

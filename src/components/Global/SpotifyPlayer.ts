@@ -1,9 +1,8 @@
 // deno-lint-ignore-file no-explicit-any
 import { createTooltip } from "../../utils/tooltip.ts";
+import { schedulePostPaint, type PostPaintCancel } from "../../utils/postPaint.ts";
 import Global from "./Global.ts";
-import GetProgress, {
-  _DEPRECATED___GetProgress,
-} from "../../utils/Gets/GetProgress.ts";
+import GetProgress, { _DEPRECATED___GetProgress } from "../../utils/Gets/GetProgress.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 //type ArtworkSize = "s" | "l" | "xl" | "d";
@@ -170,9 +169,7 @@ export const SpotifyPlayer = {
     if (source) {
       if (source.length > 0) {
         const cover = source?.find((cover) => cover.label === size);
-        return (
-          cover?.url ?? COVER_PLACEHOLDER_URL
-        );
+        return cover?.url ?? COVER_PLACEHOLDER_URL;
       }
     }
     return COVER_PLACEHOLDER_URL;
@@ -213,11 +210,8 @@ export const SpotifyPlayer = {
     if (!data) return false;
     return (
       data.item?.provider?.startsWith("narration") ||
-      (data.restrictions?.disallowSeekingReasons?.length >
-        0 &&
-        data.restrictions?.disallowSeekingReasons[0]?.includes(
-          "narration"
-        )) ||
+      (data.restrictions?.disallowSeekingReasons?.length > 0 &&
+        data.restrictions?.disallowSeekingReasons[0]?.includes("narration")) ||
       data.item?.type === "unknown"
     );
   },
@@ -231,11 +225,18 @@ export const SpotifyPlayer = {
     }
   },
   Playbar: (() => {
-    let rightContainer: HTMLElement | null;
+    let rightContainer: HTMLElement | null = null;
     const buttonsStash = new Set<HTMLElement>();
-    const NATIVE_LYRICS_BUTTON_CLASSES = new Set(["main-nowPlayingBar-lyricsButton", "vVsHwFW9rx4CZOne"]);
+    const NATIVE_LYRICS_BUTTON_CLASSES = new Set([
+      "main-nowPlayingBar-lyricsButton",
+      "vVsHwFW9rx4CZOne",
+    ]);
     // Active-state hashes per build (1.2.98, then 1.3.5), never copied from a native sibling.
-    const ACTIVE_STATE_CLASSES = new Set(["ZfsMQKTLl695iPvUo3GK", "Tjk9xHexUrsjejB5PBbF", "OJsKOflU3SmUHnQ5_QKE"]);
+    const ACTIVE_STATE_CLASSES = new Set([
+      "ZfsMQKTLl695iPvUo3GK",
+      "Tjk9xHexUrsjejB5PBbF",
+      "OJsKOflU3SmUHnQ5_QKE",
+    ]);
 
     type ButtonOnClick = (btn: Button) => void;
 
@@ -287,11 +288,7 @@ export const SpotifyPlayer = {
       }
       set icon(input: string) {
         let newInput = input;
-        if (
-          newInput &&
-          (Spicetify as any).SVGIcons &&
-          (Spicetify as any).SVGIcons[newInput]
-        ) {
+        if (newInput && (Spicetify as any).SVGIcons && (Spicetify as any).SVGIcons[newInput]) {
           newInput = `<svg height="16" width="16" viewBox="0 0 16 16" fill="currentColor" stroke="currentColor">${
             (Spicetify as any).SVGIcons[newInput]
           }</svg>`;
@@ -321,10 +318,7 @@ export const SpotifyPlayer = {
         // 1.3.5 hashes of buttonActive / buttonActiveDot (Spicetify no longer maps them).
         this.element.classList.toggle("Tjk9xHexUrsjejB5PBbF", bool);
         this.element.classList.toggle("OJsKOflU3SmUHnQ5_QKE", bool);
-        this.element.classList.toggle(
-          "main-genericButton-buttonActiveDot",
-          bool
-        );
+        this.element.classList.toggle("main-genericButton-buttonActiveDot", bool);
       }
       get active(): boolean {
         return this._active;
@@ -339,37 +333,120 @@ export const SpotifyPlayer = {
       }
     }
 
-    const controlsSelector = '[data-testid="now-playing-bar"], .Root__now-playing-bar, .main-nowPlayingBar-right, .main-nowPlayingBar-extraControls, button[data-testid="lyrics-button"], button[data-testid="pip-toggle-button"], button[data-testid="fullscreen-mode-button"]';
+    const controlsSelector =
+      '[data-testid="now-playing-bar"], .Root__now-playing-bar, .main-nowPlayingBar-right, .main-nowPlayingBar-extraControls, button[data-testid="lyrics-button"], button[data-testid="pip-toggle-button"], button[data-testid="fullscreen-mode-button"]';
 
     function GetControls(): HTMLElement | null {
-      const playbar = document.querySelector('[data-testid="now-playing-bar"], .Root__now-playing-bar');
+      const playbar = document.querySelector(
+        '[data-testid="now-playing-bar"], .Root__now-playing-bar'
+      );
       const nativeButton = playbar?.querySelector<HTMLElement>(
         'button[data-testid="lyrics-button"], button[data-testid="pip-toggle-button"], button[data-testid="fullscreen-mode-button"]'
       );
-      return nativeButton?.parentElement ?? document.querySelector<HTMLElement>(
-        '.main-nowPlayingBar-right > div, .main-nowPlayingBar-extraControls'
+      return (
+        nativeButton?.parentElement ??
+        document.querySelector<HTMLElement>(
+          ".main-nowPlayingBar-right > div, .main-nowPlayingBar-extraControls"
+        )
       );
     }
 
+    let cancelMountButtons: PostPaintCancel | null = null;
+    let observedPlaybarRoot: Element | null = null;
+    let observedTopParent: Element | null = null;
+    let usingDocFallback = false;
+
+    const getPlaybarRoot = () =>
+      document.querySelector('.Root__now-playing-bar, [data-testid="now-playing-bar"]');
+
+    const scheduleMountButtons = () => {
+      if (cancelMountButtons) return;
+      cancelMountButtons = schedulePostPaint(() => {
+        cancelMountButtons = null;
+        mountButtons();
+      });
+    };
+
+    const nodeTouchesControls = (node: Node): boolean =>
+      node.nodeType === 1 &&
+      (node === rightContainer ||
+        (rightContainer !== null && node.contains(rightContainer)) ||
+        (node as Element).matches(controlsSelector) ||
+        Boolean((node as Element).querySelector(controlsSelector)));
+
+    const recordsTouchControls = (records: MutationRecord[]): boolean => {
+      for (let i = 0; i < records.length; i++) {
+        const record = records[i];
+        if (record.target === rightContainer) return true;
+        for (let j = 0; j < record.addedNodes.length; j++) {
+          if (nodeTouchesControls(record.addedNodes[j])) return true;
+        }
+        for (let j = 0; j < record.removedNodes.length; j++) {
+          if (nodeTouchesControls(record.removedNodes[j])) return true;
+        }
+      }
+      return false;
+    };
+
+    const syncPlaybarObserver = () => {
+      const root = getPlaybarRoot();
+      if (root) {
+        const parent = root.parentElement;
+        if (root === observedPlaybarRoot && parent === observedTopParent && !usingDocFallback) {
+          return;
+        }
+        playbarObserver.disconnect();
+        usingDocFallback = false;
+        observedPlaybarRoot = root;
+        observedTopParent = parent;
+        // Observe the whole playbar wrapper so nested React re-renders cannot detach us,
+        // plus a shallow childList observer on its parent to catch full playbar replacement.
+        playbarObserver.observe(root, { childList: true, subtree: true });
+        if (parent) playbarObserver.observe(parent, { childList: true });
+        return;
+      }
+      if (!usingDocFallback) {
+        playbarObserver.disconnect();
+        observedPlaybarRoot = null;
+        observedTopParent = null;
+        usingDocFallback = true;
+        playbarObserver.observe(document.documentElement, { childList: true, subtree: true });
+      }
+    };
+
     function mountButtons() {
       rightContainer = GetControls();
-      if (!rightContainer) return;
+      if (!rightContainer) {
+        syncPlaybarObserver();
+        return;
+      }
       for (const button of buttonsStash) {
         addClassname(button);
       }
-      if ([...buttonsStash].some(button => button.parentElement !== rightContainer)) {
+      if ([...buttonsStash].some((button) => button.parentElement !== rightContainer)) {
         rightContainer.prepend(...buttonsStash);
       }
+      syncPlaybarObserver();
       Global.Event.evoke("playbar:controls", rightContainer);
     }
 
-    const playbarObserver = new MutationObserver(records => {
-      if (records.some(record => record.target === rightContainer ||
-        [...record.addedNodes, ...record.removedNodes].some(node => node instanceof Element &&
-          (node === rightContainer || (rightContainer !== null && node.contains(rightContainer)) ||
-            node.matches(controlsSelector) || node.querySelector(controlsSelector))))) mountButtons();
+    const playbarObserver = new MutationObserver((records) => {
+      if (usingDocFallback) {
+        if (getPlaybarRoot()) {
+          syncPlaybarObserver();
+          scheduleMountButtons();
+        }
+        return;
+      }
+      if (!observedPlaybarRoot?.isConnected) {
+        observedPlaybarRoot = null;
+        observedTopParent = null;
+        syncPlaybarObserver();
+        scheduleMountButtons();
+        return;
+      }
+      if (recordsTouchControls(records)) scheduleMountButtons();
     });
-    playbarObserver.observe(document.documentElement, { childList: true, subtree: true });
     mountButtons();
 
     function addClassname(element: HTMLElement) {
@@ -389,7 +466,8 @@ export const SpotifyPlayer = {
       }
       if (!sibling) return;
       for (const className of Array.from(sibling.classList)) {
-        if (className.startsWith("main-genericButton") || ACTIVE_STATE_CLASSES.has(className)) continue;
+        if (className.startsWith("main-genericButton") || ACTIVE_STATE_CLASSES.has(className))
+          continue;
         if (NATIVE_LYRICS_BUTTON_CLASSES.has(className)) continue;
         element.classList.add(className);
       }
@@ -418,8 +496,7 @@ export const SpotifyPlayer = {
         registerOnCreate: boolean = true
       ) {
         this.element = document.createElement("button");
-        this.element.className =
-          "main-addButton-button control-button control-button-heart";
+        this.element.className = "main-addButton-button control-button control-button-heart";
         this.icon = icon;
         this.onClick = onClick;
         this.disabled = disabled;
@@ -444,11 +521,7 @@ export const SpotifyPlayer = {
       }
       set icon(input: string) {
         let newInput = input;
-        if (
-          newInput &&
-          (Spicetify as any).SVGIcons &&
-          (Spicetify as any).SVGIcons[newInput]
-        ) {
+        if (newInput && (Spicetify as any).SVGIcons && (Spicetify as any).SVGIcons[newInput]) {
           newInput = `<svg height="16" width="16" viewBox="0 0 16 16" fill="currentColor">${
             (Spicetify as any).SVGIcons[newInput]
           }</svg>`;
@@ -509,9 +582,7 @@ export const SpotifyPlayer = {
         document.querySelector<HTMLElement>(".Xaz3TDhhjakUcSaES5TR") ??
         document.querySelector<HTMLElement>(".qqAX5M23YurntqVJ_8Dt") ??
         document.querySelector<HTMLElement>(".main-nowPlayingWidget-actionButtonWrapper") ??
-        document.querySelector<HTMLElement>(
-          ".main-nowPlayingWidget-nowPlaying > div:last-of-type"
-        );
+        document.querySelector<HTMLElement>(".main-nowPlayingWidget-nowPlaying > div:last-of-type");
       if (!leftPlayer) {
         setTimeout(attachObserver, 300);
         return;

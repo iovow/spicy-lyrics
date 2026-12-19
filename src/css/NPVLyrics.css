@@ -155,14 +155,18 @@
    renderCardShell only marks hosts inside that div, so it adds nothing, and a
    non-subject :has() ahead of the featureless `> :not(…)` below made Blink
    restyle the whole document whenever a lyric line changed class. */
-body.SpicyLyrics_NPVCardExpanded :is(aside.NowPlayingView, aside#Desktop_PanelContainer_Id) .SpicyLyrics_NPVStretch {
+body.SpicyLyrics_NPVCardExpanded
+  :is(aside.NowPlayingView, aside#Desktop_PanelContainer_Id)
+  .SpicyLyrics_NPVStretch {
   height: 100%;
   min-height: 0;
   padding: 0;
 }
 
-body.SpicyLyrics_NPVCardExpanded :is(aside.NowPlayingView, aside#Desktop_PanelContainer_Id)
-  .SpicyLyrics_NPVStretch > :not(.SpicyLyrics_NPVStretch, #SpicyLyricsNPVCard) {
+body.SpicyLyrics_NPVCardExpanded
+  :is(aside.NowPlayingView, aside#Desktop_PanelContainer_Id)
+  .SpicyLyrics_NPVStretch
+  > :not(.SpicyLyrics_NPVStretch, #SpicyLyricsNPVCard) {
   display: none;
 }
 
@@ -204,17 +208,18 @@ body.SpicyLyrics_NPVCardExpanded
   display: none;
 }
 
-.Root__right-sidebar:has(#SpicyLyricsNPVCard.Expanded)
-  .main-nowPlayingView-headerContainer {
+body.SpicyLyrics_NPVCardExpanded .Root__right-sidebar .main-nowPlayingView-headerContainer {
   display: none;
 }
 
-.Root__right-sidebar:has(#SpicyLyricsNPVCard.Expanded)
+body.SpicyLyrics_NPVCardExpanded
+  .Root__right-sidebar
   .main-nowPlayingView-mainWrapper:has(> .main-nowPlayingView-panel) {
   padding: 0;
 }
 
-.Root__right-sidebar:has(#SpicyLyricsNPVCard.Expanded)
+body.SpicyLyrics_NPVCardExpanded
+  .Root__right-sidebar
   .main-nowPlayingView-mainContainer
   .os-scrollbar {
   display: none;
@@ -224,23 +229,22 @@ body.SpicyLyrics_NPVCardExpanded
    height: 100% on the card resolves against an indefinite height and falls
    back to content size. Force a definite height down the whole ancestor
    chain — including the OverlayScrollbars wrappers — while expanded. */
-.Root__right-sidebar:has(#SpicyLyricsNPVCard.Expanded)
-  .main-nowPlayingView-mainContainer,
-.Root__right-sidebar:has(#SpicyLyricsNPVCard.Expanded)
+body.SpicyLyrics_NPVCardExpanded .Root__right-sidebar .main-nowPlayingView-mainContainer,
+body.SpicyLyrics_NPVCardExpanded
+  .Root__right-sidebar
   .main-nowPlayingView-mainContainer
   [data-overlayscrollbars-viewport],
-.Root__right-sidebar:has(#SpicyLyricsNPVCard.Expanded)
+body.SpicyLyrics_NPVCardExpanded
+  .Root__right-sidebar
   .main-nowPlayingView-mainContainer
   .os-viewport,
-.Root__right-sidebar:has(#SpicyLyricsNPVCard.Expanded)
+body.SpicyLyrics_NPVCardExpanded
+  .Root__right-sidebar
   .main-nowPlayingView-mainContainer
   .os-content,
-.Root__right-sidebar:has(#SpicyLyricsNPVCard.Expanded)
-  .main-nowPlayingView-mainWrapper,
-.Root__right-sidebar:has(#SpicyLyricsNPVCard.Expanded)
-  .main-nowPlayingView-panel,
-.Root__right-sidebar:has(#SpicyLyricsNPVCard.Expanded)
-  .main-nowPlayingView-content {
+body.SpicyLyrics_NPVCardExpanded .Root__right-sidebar .main-nowPlayingView-mainWrapper,
+body.SpicyLyrics_NPVCardExpanded .Root__right-sidebar .main-nowPlayingView-panel,
+body.SpicyLyrics_NPVCardExpanded .Root__right-sidebar .main-nowPlayingView-content {
   height: 100%;
   padding-bottom: 0;
 }
@@ -318,9 +322,7 @@ body.SpicyLyrics_NPVCardExpanded
     inset 0 -1px 0 rgba(255, 255, 255, 0.24);
 }
 
-#SpicyLyricsNPVCard.Expanded
-  .CardControls:has(.CardControl:hover)
-  > .CardControl:not(:hover) {
+#SpicyLyricsNPVCard.Expanded .CardControls:has(.CardControl:hover) > .CardControl:not(:hover) {
   opacity: 0.78;
 }
 
@@ -359,10 +361,7 @@ body.SpicyLyrics_NPVCardExpanded
   --default-font-size: clamp(0.5rem, calc(1cqw * 3.8), 1.5rem);
 }
 
-#SpicyLyricsNPVCard.Expanded
-  #SpicyLyricsPage.CardMode
-  .LyricsContainer
-  .LyricsContent {
+#SpicyLyricsNPVCard.Expanded #SpicyLyricsPage.CardMode .LyricsContainer .LyricsContent {
   --DefaultLyricsSize: calc(clamp(2.2rem, calc(1cqw * 7.5), 3.6rem) * var(--SL-LyricsScale, 1));
 }
 
@@ -378,8 +377,8 @@ html.SpicyLyrics_NPVMorph {
 
 /* The panel is the outer group; its snapshot carries the cover art and other
    sections, which cross-fade out/in while the card morphs over them. */
-html.SpicyLyrics_NPVMorph :is(aside.NowPlayingView, aside#Desktop_PanelContainer_Id:has([data-testid="NPV_Panel_OpenDiv"], [data-canvas-surface], [data-testid="cover-art-slot"], [data-testid="video-player-npv"])):has(#SpicyLyricsNPVCard),
-html.SpicyLyrics_NPVMorph .Root__right-sidebar aside:has(#SpicyLyricsNPVCard) {
+html.SpicyLyrics_NPVMorph aside.SpicyLyrics_NPVCardHost,
+html.SpicyLyrics_NPVMorph .Root__right-sidebar aside.SpicyLyrics_NPVCardHost {
   view-transition-name: spicy-npv-panel;
 }
 
@@ -510,18 +509,17 @@ html.SpicyLyrics_NPVMorph::view-transition-new(spicy-npv-card) {
   .LyricsContainer
   .LyricsContent
   .SpicyLyricsScrollContainer,
-#SpicyLyricsNPVCard
-  #SpicyLyricsPage.CardMode
-  .LyricsContainer
-  .LyricsSkeleton
-  .SkeletonLines {
+#SpicyLyricsNPVCard #SpicyLyricsPage.CardMode .LyricsContainer .LyricsSkeleton .SkeletonLines {
   margin-top: 0 !important;
   padding-top: 24px !important;
 }
 
-
-body.SpicyLyrics_NPVCardEnabled :is(aside.NowPlayingView, aside#Desktop_PanelContainer_Id:has([data-testid="NPV_Panel_OpenDiv"], [data-canvas-surface], [data-testid="cover-art-slot"], [data-testid="video-player-npv"])) [data-testid="lyrics-npv-section"],
-body.SpicyLyrics_NPVCardEnabled .main-nowPlayingView-panel .main-nowPlayingView-section[data-testid="lyrics-npv-section"],
+body.SpicyLyrics_NPVCardEnabled
+  :is(aside.NowPlayingView, aside#Desktop_PanelContainer_Id.SpicyLyrics_NPVPanel)
+  [data-testid="lyrics-npv-section"],
+body.SpicyLyrics_NPVCardEnabled
+  .main-nowPlayingView-panel
+  .main-nowPlayingView-section[data-testid="lyrics-npv-section"],
 body.SpicyLyrics_NPVCardEnabled #liquid-lyrics-sidebar-card {
   display: none !important;
 }

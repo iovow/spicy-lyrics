@@ -3,6 +3,10 @@ import { SpotifyPlayer } from "../../Global/SpotifyPlayer.ts";
 import { PageContainer } from "../../Pages/PageView.ts";
 import Fullscreen from "../../Utils/Fullscreen.ts";
 import { onAnimationFrame } from "../../../utils/AnimationFrameLoop.ts";
+import {
+  onSongChangeImmediate,
+  onSongChangeScheduled,
+} from "../../../utils/songChangeScheduler.ts";
 import { $backgroundStyle, $showNpvDynamicBg } from "../../../utils/stores.ts";
 import type { AudioAnalysisData, TimeInterval } from "../BackgroundAnimationController.ts";
 import { getAudioAnalysisForTrack, getBackgroundStyle } from "../dynamicBackground.ts";
@@ -19,16 +23,53 @@ import {
 
 const WINTER_KEYWORDS = new RegExp(
   String.raw`(?<!\p{L})(${[
-    String.raw`christmas\p{L}*`, "xmas", "x-mas", "navidad", String.raw`weihnacht\p{L}*`, String.raw`noël(?!\s+gallagher)`, "first noel",
-    "jingle bells?", "santa claus", "santa baby", "santa tell me", "here comes santa", "sleigh ride", "mistletoe",
-    "rudolph the red", "run,? rudolph,? run", "run,? run,? rudolph", "frosty the snow ?man", "winter wonderland", "let it snow", "silver bells",
-    "happy holidays", "nutcracker", "little drummer boy", "carol of the bells", "silent night", "stille nacht",
-    "oh?,? holy night", "deck the halls?", "god rest (ye|you)", "hark[!,]? the herald",
-    "away in a manger", "oh?,? come,? all ye faithful", "oh?,? little town of bethlehem",
-    "we wish you a merry", "angels we have heard", "oh?,? come,? oh?,? come,? emmanuel",
-    "good king wenceslas", "we three kings", "in the bleak midwinter", "the holly and the ivy",
-    "it came upon (a|the) midnight clear", "what child is this", "do you hear what i hear",
-    "i saw three ships", "ding dong merrily", "oh?,? tannenbaum",
+    String.raw`christmas\p{L}*`,
+    "xmas",
+    "x-mas",
+    "navidad",
+    String.raw`weihnacht\p{L}*`,
+    String.raw`noël(?!\s+gallagher)`,
+    "first noel",
+    "jingle bells?",
+    "santa claus",
+    "santa baby",
+    "santa tell me",
+    "here comes santa",
+    "sleigh ride",
+    "mistletoe",
+    "rudolph the red",
+    "run,? rudolph,? run",
+    "run,? run,? rudolph",
+    "frosty the snow ?man",
+    "winter wonderland",
+    "let it snow",
+    "silver bells",
+    "happy holidays",
+    "nutcracker",
+    "little drummer boy",
+    "carol of the bells",
+    "silent night",
+    "stille nacht",
+    "oh?,? holy night",
+    "deck the halls?",
+    "god rest (ye|you)",
+    "hark[!,]? the herald",
+    "away in a manger",
+    "oh?,? come,? all ye faithful",
+    "oh?,? little town of bethlehem",
+    "we wish you a merry",
+    "angels we have heard",
+    "oh?,? come,? oh?,? come,? emmanuel",
+    "good king wenceslas",
+    "we three kings",
+    "in the bleak midwinter",
+    "the holly and the ivy",
+    "it came upon (a|the) midnight clear",
+    "what child is this",
+    "do you hear what i hear",
+    "i saw three ships",
+    "ding dong merrily",
+    "oh?,? tannenbaum",
   ].join("|")})(?!\p{L})`,
   "iu"
 );
@@ -184,7 +225,12 @@ function drawFrost(frost: HTMLCanvasElement, width: number, height: number) {
     c.fillStyle = g;
     c.fillRect(0, 0, width, height);
   }
-  for (const [cx, cy] of [[0, 0], [width, 0], [0, height], [width, height]]) {
+  for (const [cx, cy] of [
+    [0, 0],
+    [width, 0],
+    [0, height],
+    [width, height],
+  ]) {
     const g = c.createRadialGradient(cx, cy, 0, cx, cy, reach);
     g.addColorStop(0, "rgba(235, 244, 255, 0.12)");
     g.addColorStop(1, "rgba(235, 244, 255, 0)");
@@ -196,10 +242,14 @@ function drawFrost(frost: HTMLCanvasElement, width: number, height: number) {
     const depth = reach * rand() ** 3;
     const along = rand();
     switch (Math.floor(rand() * 4)) {
-      case 0: return [along * width, depth, Math.PI / 2];
-      case 1: return [along * width, height - depth, -Math.PI / 2];
-      case 2: return [depth, along * height, 0];
-      default: return [width - depth, along * height, Math.PI];
+      case 0:
+        return [along * width, depth, Math.PI / 2];
+      case 1:
+        return [along * width, height - depth, -Math.PI / 2];
+      case 2:
+        return [depth, along * height, 0];
+      default:
+        return [width - depth, along * height, Math.PI];
     }
   };
 
@@ -225,7 +275,7 @@ function drawFrost(frost: HTMLCanvasElement, width: number, height: number) {
     }
   };
   c.strokeStyle = "rgb(235, 244, 255)";
-  const crystals = Math.round(((width + height) * 2) / 1000 * FROST_CRYSTALS_PER_1000PX);
+  const crystals = Math.round((((width + height) * 2) / 1000) * FROST_CRYSTALS_PER_1000PX);
   for (let i = 0; i < crystals; i++) {
     const [x, y, inward] = nearEdge();
     const angle = inward + (rand() - 0.5) * 1.6;
@@ -303,7 +353,11 @@ type GlFlakes = {
 
 /** All flakes in one instanced draw. Null when WebGL 2 isn't available, so the caller falls back to 2D. */
 function createGlFlakes(canvas: HTMLCanvasElement, sprite: HTMLCanvasElement): GlFlakes | null {
-  const gl = canvas.getContext("webgl2", { premultipliedAlpha: true, antialias: false, depth: false });
+  const gl = canvas.getContext("webgl2", {
+    premultipliedAlpha: true,
+    antialias: false,
+    depth: false,
+  });
   if (!gl) return null;
   let instances: WebGLBuffer | null = null;
   let sizeUniform: WebGLUniformLocation | null = null;
@@ -434,7 +488,9 @@ class SnowLayer {
     this.backgroundObserver = new MutationObserver(() => this.keepAboveBackground());
     this.backgroundObserver.observe(host, { childList: true });
     // The entry's size, not clientWidth: reading layout in here forced a layout on every frame of a sidebar animation.
-    this.resizeObserver = new ResizeObserver(([entry]) => this.resize(entry.contentRect.width, entry.contentRect.height));
+    this.resizeObserver = new ResizeObserver(([entry]) =>
+      this.resize(entry.contentRect.width, entry.contentRect.height)
+    );
     this.resizeObserver.observe(this.el);
   }
 
@@ -509,7 +565,9 @@ class SnowLayer {
     if (this.width === 0 || this.height === 0) return;
     // 100% on the slider is a quarter of the base density; each further 100% is ten times as much snow.
     const amount = 0.25 * 10 ** (($snowAmount.get() - 100) / 100);
-    const target = Math.round(((this.width * this.height) / (1920 * 1080)) * FLAKES_PER_FULL_HD * amount);
+    const target = Math.round(
+      ((this.width * this.height) / (1920 * 1080)) * FLAKES_PER_FULL_HD * amount
+    );
     const count = Math.round(Math.max(MIN_FLAKES * amount, Math.min(MAX_FLAKES * amount, target)));
     const fade = this.flakes.length === 0 ? 1 : 0;
     this.flakeCount = count;
@@ -561,7 +619,9 @@ class SnowLayer {
     this.flakesCanvas.style.setProperty("--SnowTextEnd", `${Math.round(end - origin)}px`);
     if (!hadText) {
       const win = this.hostWindow;
-      win.requestAnimationFrame(() => win.requestAnimationFrame(() => (this.flakesCanvas.style.transition = "")));
+      win.requestAnimationFrame(() =>
+        win.requestAnimationFrame(() => (this.flakesCanvas.style.transition = ""))
+      );
     }
   }
 
@@ -569,7 +629,8 @@ class SnowLayer {
     const { ctx, gl, width, height } = this;
     if ((!ctx && !gl) || width === 0 || height === 0) return;
     ctx?.clearRect(0, 0, width, height);
-    if (gl && this.glData.length < this.flakes.length * 4) this.glData = new Float32Array(this.flakes.length * 8);
+    if (gl && this.glData.length < this.flakes.length * 4)
+      this.glData = new Float32Array(this.flakes.length * 8);
     const data = this.glData;
     let drawn = 0;
     const fadeStep = dt / FLAKE_FADE_S;
@@ -604,7 +665,8 @@ class SnowLayer {
     }
     if (ctx) ctx.globalAlpha = 1;
     else gl?.draw(data, drawn, width, height);
-    while (this.flakes.length > this.flakeCount && this.flakes[this.flakes.length - 1].fade === 0) this.flakes.pop();
+    while (this.flakes.length > this.flakeCount && this.flakes[this.flakes.length - 1].fade === 0)
+      this.flakes.pop();
   }
 
   show() {
@@ -670,7 +732,12 @@ function npvHost(): HTMLElement | null {
   return document.querySelector<HTMLElement>("aside.spicy-dynamic-bg-in-this");
 }
 
-function syncLayer(current: SnowLayer | null, host: HTMLElement | null, on: boolean, text: TextRegion) {
+function syncLayer(
+  current: SnowLayer | null,
+  host: HTMLElement | null,
+  on: boolean,
+  text: TextRegion
+) {
   if (current && (!host || current.host !== host || !current.isAttached)) {
     current.destroy();
     current = null;
@@ -747,9 +814,14 @@ Global.Event.listen("page:destroy", () => {
   pageLayer = null;
   syncLoop();
 });
-Global.Event.listen("playback:songchange", () => {
+onSongChangeImmediate(() => {
   music.energy = 0.5;
+});
+onSongChangeScheduled(() => {
   UpdateWinterSnow();
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) UpdateWinterSnow();
 });
 Global.Event.listen("fullscreen:open", UpdateWinterSnow);
 Global.Event.listen("fullscreen:exit", UpdateWinterSnow);
@@ -776,4 +848,3 @@ new MutationObserver(() => {
   npvHadBackground = has;
   UpdateWinterSnow();
 }).observe(document.body, { attributes: true, attributeFilter: ["class"] });
-

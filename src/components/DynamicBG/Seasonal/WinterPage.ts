@@ -1,4 +1,5 @@
 import Global from "../../Global/Global.ts";
+import { onSongChangeScheduled } from "../../../utils/songChangeScheduler.ts";
 import { PageContainer } from "../../Pages/PageView.ts";
 import { IsWinterTrack } from "./WinterSnow.ts";
 import { $winterAnswers } from "./WinterTracks.ts";
@@ -23,7 +24,10 @@ const finishedLines = new MutationObserver((records) => {
     if (!oldValue || !ACTIVE.test(oldValue) || target.classList.contains("Active")) continue;
     target.classList.add(FADING_CLASS);
     clearTimeout(fadeTimers.get(target));
-    fadeTimers.set(target, setTimeout(() => target.classList.remove(FADING_CLASS), FADE_MS));
+    fadeTimers.set(
+      target,
+      setTimeout(() => target.classList.remove(FADING_CLASS), FADE_MS)
+    );
   }
 });
 let watched: HTMLElement | null = null;
@@ -32,11 +36,19 @@ function watchFinishedLines(page: HTMLElement | null) {
   if (page === watched) return;
   finishedLines.disconnect();
   watched = page;
-  if (page) finishedLines.observe(page, { subtree: true, attributeFilter: ["class"], attributeOldValue: true });
+  if (page)
+    finishedLines.observe(page, {
+      subtree: true,
+      attributeFilter: ["class"],
+      attributeOldValue: true,
+    });
 }
 
 Global.Event.listen("page:open", UpdateWinterPage);
-Global.Event.listen("playback:songchange", UpdateWinterPage);
+onSongChangeScheduled(() => {
+  if (!PageContainer || getSnowWhen() === "none") return;
+  UpdateWinterPage();
+});
 $frostedLyrics.listen(UpdateWinterPage);
 $winterAvailable.listen(UpdateWinterPage);
 $snowWhen.listen(UpdateWinterPage);

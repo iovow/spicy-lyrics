@@ -7,20 +7,6 @@ import {
 } from "../Page/IsHovering.ts";
 import { PageContainer } from "../../../components/Pages/PageView.ts";
 
-if (typeof document !== "undefined") {
-  // We mount SimpleBar explicitly and never use data-simplebar HTML auto-init,
-  // so disconnect the library's document-wide MutationObserver.
-  (SimpleBar as unknown as { removeObserver?: () => void }).removeObserver?.();
-  // SimpleBar checks ::-webkit-scrollbar before scrollbarWidth, forcing a style recalc
-  // on every mount/resize even though it always returns 0 when either property exists.
-  if (
-    "scrollbarWidth" in document.documentElement.style ||
-    "-ms-overflow-style" in document.documentElement.style
-  ) {
-    (SimpleBar.prototype as { getScrollbarWidth: () => number }).getScrollbarWidth = () => 0;
-  }
-}
-
 export let ScrollSimplebar: any | null = null;
 
 const ElementEventQuery = ".ContentBox .LyricsContainer";
